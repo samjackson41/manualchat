@@ -6,6 +6,7 @@ the heavy end-to-end run, not the default test suite.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pymupdf
@@ -225,7 +226,7 @@ def test_ingest_manual_refuses_a_manual_with_no_text_layer():
     assert storage.get_manual(manual_id).status == "error"
 
 
-def test_ingest_in_background_marks_error_and_reraises(monkeypatch):
+def test_pipeline_worker_marks_error_and_reraises(monkeypatch):
     manual_id = _store_manual(["Remove the drain bolt and drain the oil fully."])
 
     def boom(_manual_id: str):
@@ -233,6 +234,27 @@ def test_ingest_in_background_marks_error_and_reraises(monkeypatch):
 
     monkeypatch.setattr(ingest, "ingest_manual", boom)
     with pytest.raises(RuntimeError, match="converter crashed"):
-        ingest.ingest_in_background(manual_id)
+        ingest.run_pipeline_worker(manual_id)
 
     assert storage.get_manual(manual_id).status == "error"
+
+
+def test_recover_stuck_manuals_errors_orphaned_processing():
+    manual_id = _store_manual(["Remove the drain bolt and drain the oil fully."])
+    storage.update_manual(manual_id, status="processing")
+
+    recovered = ingest.recover_stuck_manuals()
+
+    assert recovered == [manual_id]
+    assert storage.get_manual(manual_id).status == "error"
+
+
+def test_recover_stuck_manuals_keeps_a_live_worker():
+    manual_id = _store_manual(["Remove the drain bolt and drain the oil fully."])
+    storage.update_manual(manual_id, status="processing")
+    ingest._pid_path(manual_id).write_text(str(os.getpid()))
+
+    recovered = ingest.recover_stuck_manuals()
+
+    assert recovered == []
+    assert storage.get_manual(manual_id).status == "processing"

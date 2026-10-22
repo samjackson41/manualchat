@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pymupdf
@@ -338,25 +341,151 @@ def ingest_manual(manual_id: str, converter=None) -> IngestResult:
     return result
 
 
-def ingest_in_background(manual_id: str) -> None:
-    """Run ingest for a worker thread, then index the manual.
+# The pipeline runs as a separate OS process (started by `ingest_in_background`)
+# so Docling's and the embedder's peak memory is isolated from the server: it is
+# returned to the OS when the child exits, and an OOM kill takes the child, not
+# the API. `_running` maps an active manual to its child process. The re-ingest
+# endpoint and the startup sweep consult it so a live run is never mistaken for
+# an orphan.
+_running: dict[str, subprocess.Popen] = {}
+_running_lock = threading.Lock()
 
-    The upload endpoint schedules this after the response. On success,
-    ``ingest_manual`` writes ``status="ready"``, then the manual is chunked and
-    indexed via ``retrieval.index_manual``, which records ``chunk_count``. On
-    any failure this writes ``status="error"`` and re-raises so the server logs
-    the cause.
+
+def is_ingesting(manual_id: str) -> bool:
+    """True while the pipeline for `manual_id` runs as a child process."""
+    with _running_lock:
+        return manual_id in _running
+
+
+def _mark_error(manual_id: str) -> None:
+    """Record a failed pipeline run; a no-op when the manual no longer exists."""
+    storage.update_manual(manual_id, status="error")
+
+
+def run_pipeline(manual_id: str) -> int:
+    """Run ingest then index for one manual, in this process.
+
+    Used by the subprocess worker and the re-ingest path. It raises on failure;
+    the caller is responsible for marking the manual errored.
+    """
+    ingest_manual(manual_id)
+    _report(manual_id, stage="index")
+    chunks = retrieval.index_manual(
+        manual_id, on_progress=_index_progress_callback(manual_id)
+    )
+    _report(manual_id, stage="done", completed=chunks, total=chunks)
+    return chunks
+
+
+def run_pipeline_worker(manual_id: str) -> int:
+    """Run the full pipeline, erroring the manual and re-raising on failure.
+
+    This is the entry point the subprocess worker runs, so a crash in the child
+    always leaves a truthful `status` on disk before the process exits.
     """
     try:
-        ingest_manual(manual_id)
-        _report(manual_id, stage="index")
-        chunks = retrieval.index_manual(
-            manual_id, on_progress=_index_progress_callback(manual_id)
-        )
-        _report(manual_id, stage="done", completed=chunks, total=chunks)
+        return run_pipeline(manual_id)
     except Exception:
-        storage.update_manual(manual_id, status="error")
+        _mark_error(manual_id)
         raise
+
+
+def _pid_path(manual_id: str) -> Path:
+    """The file holding the child PID while its pipeline runs (see sweep)."""
+    return storage.manual_dir(manual_id) / "ingest.pid"
+
+
+def _read_pid(manual_id: str) -> int | None:
+    try:
+        return int(_pid_path(manual_id).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _clear_pid(manual_id: str) -> None:
+    try:
+        _pid_path(manual_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except OSError:
+        return True
+
+
+def _spawn_pipeline(manual_id: str) -> subprocess.Popen:
+    """Start the pipeline for `manual_id` as a detached child process.
+
+    The child inherits this process's interpreter, environment, and cwd, so it
+    resolves `backend.ingest` and the `manuals_dir` the same way the server did.
+    """
+    return subprocess.Popen(
+        [sys.executable, "-m", "backend.ingest", "--pipeline", manual_id],
+        start_new_session=True,
+    )
+
+
+def _monitor_child(manual_id: str, proc: subprocess.Popen) -> None:
+    """Wait for the ingest child, clear its registration, and error on failure.
+
+    A non-zero exit means the child either marked the manual errored itself or
+    was killed (OOM) before it could, so this errors it in both cases.
+    """
+    proc.wait()
+    with _running_lock:
+        _running.pop(manual_id, None)
+    _clear_pid(manual_id)
+    if proc.returncode != 0:
+        _mark_error(manual_id)
+
+
+def ingest_in_background(manual_id: str) -> None:
+    """Start the pipeline for `manual_id` as a child process and return.
+
+    The upload endpoint schedules this after the response. The child writes
+    progress straight to the manual record, so polling `GET /manuals/{id}`
+    still follows the run. A monitor thread marks the manual errored if the
+    child dies. Calling this for an already-running manual is a no-op.
+    """
+    with _running_lock:
+        if manual_id in _running:
+            return
+        proc = _spawn_pipeline(manual_id)
+        _running[manual_id] = proc
+    try:
+        _pid_path(manual_id).write_text(str(proc.pid))
+    except OSError:
+        pass  # the startup sweep then treats it as an orphan, which is safe
+    threading.Thread(
+        target=_monitor_child, args=(manual_id, proc), daemon=True
+    ).start()
+
+
+def recover_stuck_manuals() -> list[str]:
+    """Error every `processing` manual that has no live worker (startup).
+
+    After a restart `_running` is empty, so each `processing` manual is a
+    candidate. One whose `ingest.pid` names a still-running process was left by
+    a previous server instance (for example a `--reload` restart) and is kept,
+    so it can finish and write `ready` itself.
+    """
+    recovered: list[str] = []
+    for manual in storage.list_manuals():
+        if manual.status != "processing":
+            continue
+        pid = _read_pid(manual.manual_id)
+        if pid is not None and _pid_is_alive(pid):
+            continue
+        _mark_error(manual.manual_id)
+        _clear_pid(manual.manual_id)
+        recovered.append(manual.manual_id)
+    return recovered
 
 
 def _main(argv: list[str]) -> int:
@@ -365,7 +494,15 @@ def _main(argv: list[str]) -> int:
         description="Ingest one stored manual through the Docling pipeline.",
     )
     parser.add_argument("manual_id", help="the stored manual's UUID directory name")
+    parser.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="run ingest then index (the worker path), erroring the manual on failure",
+    )
     args = parser.parse_args(argv)
+    if args.pipeline:
+        run_pipeline_worker(args.manual_id)
+        return 0
     try:
         result = ingest_manual(args.manual_id)
     except IngestError as exc:
