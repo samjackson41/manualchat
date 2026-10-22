@@ -18,6 +18,7 @@ import { ingestStatusText } from "@/lib/ingest-progress";
 import {
   deleteManual,
   listManuals,
+  reingestManual,
   setManualEnabled,
   type Manual,
   type Vehicle,
@@ -172,6 +173,23 @@ function ManageVehicleDialog({
     }
   }
 
+  async function retryManual(manual: Manual) {
+    setBusyManualId(manual.manual_id);
+    setManualError(null);
+    try {
+      const updated = await reingestManual(manual.manual_id);
+      setManuals((prev) =>
+        prev.map((m) => (m.manual_id === updated.manual_id ? updated : m)),
+      );
+    } catch (err) {
+      setManualError(
+        err instanceof Error ? err.message : "Could not retry manual",
+      );
+    } finally {
+      setBusyManualId(null);
+    }
+  }
+
   return (
     <>
       <Button
@@ -246,6 +264,17 @@ function ManageVehicleDialog({
                       }
                       onToggle={() => toggleManual(manual)}
                     />
+                    {manual.status === "error" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busyManualId !== null}
+                        onClick={() => retryManual(manual)}
+                      >
+                        Retry
+                      </Button>
+                    )}
                     {confirmId === manual.manual_id ? (
                       <Button
                         type="button"

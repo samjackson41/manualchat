@@ -123,6 +123,14 @@ export async function deleteManual(manual_id: string): Promise<void> {
   if (!res.ok) throw new Error(await errorDetail(res));
 }
 
+export async function reingestManual(manual_id: string): Promise<Manual> {
+  const res = await fetch(`${BACKEND_URL}/manuals/${manual_id}/reingest`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  return res.json();
+}
+
 // The viewer loads a small window of pages around a cited page (DECISIONS V1).
 // Both ends are inclusive 1-indexed PDF pages, e.g. `pages/80-84`.
 export function manualPagesUrl(
