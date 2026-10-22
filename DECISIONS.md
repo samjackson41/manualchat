@@ -121,6 +121,16 @@ R1 and R2 hold for a production deployment.
 | U2 | Each manual stores the SHA-256 of its uploaded PDF in `content_hash`. An upload whose hash matches an existing manual of the same vehicle is refused with `409` before ingest, naming the stored manual. A record that carries no digest has one computed from its stored `source.pdf` and written back. The same PDF can still be uploaded under a different vehicle. |
 | U3 | Ingest records how far it has come on the manual's `progress` field, so the upload dialog shows a bar instead of an unexplained wait. `stage` names the step: `probe`, `convert`, `index`, or `done`. `completed` and `total` count the units of that step. The units are pages while `convert` reads the PDF, and chunks while `index` embeds them. Docling reports every converted page through its own progress callback, and indexing reports every embedded batch. |
 
+## Ingest worker and crash recovery
+
+| Item | Decision | Configuration key |
+|---|---|---|
+| W1 | The pipeline (Docling convert, then chunk and embed) runs in a separate process that the server starts and watches. This isolates its peak memory from the API. When the run ends, its memory returns to the OS. When it runs out of memory, the kill takes the child process, not the server. | build-time, no key |
+| W2 | The Docling converter pins its compute device to `cpu`, so torch stays in system memory, following D14. | `ingest.device` |
+| W3 | The backend container memory is capped, so an overrun kills the pipeline, not the whole desktop. The default is `10g`; one host sets a different value. | `BACKEND_MEM_LIMIT` (compose) |
+| W4 | A crash leaves a manual at `processing`. On startup the server sets every such manual that has no live worker to `error`, so the upload dialog stops its endless bar. A manual whose worker is still running after a reload is left alone. | build-time, no key |
+| W5 | A failed or interrupted manual is re-run from its stored PDF, never re-uploaded. `POST /manuals/{manual_id}/reingest` resets it to `processing` and starts the pipeline again. It answers `409` when the manual is already ingesting. The stored PDF and progress record survive a crash (U1, U3). | build-time, no key |
+
 ---
 
 ## Manual enable, disable, and delete

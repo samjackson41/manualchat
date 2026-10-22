@@ -13,6 +13,11 @@
   `processing`. When the conversion finishes, the manual is `ready`. While it
   works, the upload dialog shows a progress bar and a time estimate.
 
+- Ingest runs in a separate process, so a memory kill takes that process, not
+  the server. The manual's PDF and its progress record survive a crash. On
+  startup the server marks a stuck `processing` manual `error`, and
+  `POST /manuals/{id}/reingest` restarts it from its stored PDF — no re-upload.
+
 - Retrieval: a ready manual is chunked and indexed into a local Qdrant
   collection, which needs no server or credentials. A search reranks its results
   and returns a score from 0 to 1.
