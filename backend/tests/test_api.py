@@ -13,8 +13,10 @@ from fastapi.testclient import TestClient
 from backend import ingest
 from backend import llm
 from backend import retrieval
+from backend import storage
 from backend.api.main import app
 from backend.config import get_settings
+from backend.schemas import IngestProgress
 
 
 @pytest.fixture(autouse=True)
@@ -408,6 +410,50 @@ def test_update_manual_toggles_enabled(manuals_dir, no_ingest):
 def test_update_unknown_manual_returns_404(manuals_dir):
     client = TestClient(app)
     resp = client.patch("/manuals/does-not-exist", json={"enabled": False})
+    assert resp.status_code == 404
+
+
+def test_reingest_resumes_a_failed_manual(manuals_dir, no_ingest):
+    client = TestClient(app)
+    manual = client.post(
+        "/manuals",
+        files=_pdf(),
+        data={"vehicle_id": "v1", "display_name": "Rhino 700"},
+    ).json()
+
+    # A crash leaves the record stuck part-way through; re-ingest restarts it.
+    storage.update_manual(
+        manual["manual_id"],
+        status="error",
+        progress=IngestProgress(stage="convert", completed=3, total=10),
+    )
+
+    resp = client.post(f"/manuals/{manual['manual_id']}/reingest")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "processing"
+    assert resp.json()["progress"] == {"stage": "probe", "completed": 0, "total": 0}
+    # The upload scheduled one run and re-ingest another; no PDF was re-uploaded.
+    assert no_ingest == [manual["manual_id"], manual["manual_id"]]
+
+
+def test_reingest_reports_an_active_ingest(manuals_dir, no_ingest, monkeypatch):
+    client = TestClient(app)
+    manual = client.post(
+        "/manuals",
+        files=_pdf(),
+        data={"vehicle_id": "v1", "display_name": "Rhino 700"},
+    ).json()
+
+    monkeypatch.setattr(ingest, "is_ingesting", lambda mid: True)
+    resp = client.post(f"/manuals/{manual['manual_id']}/reingest")
+    assert resp.status_code == 409
+    # The busy manual is not scheduled a second time (only the upload's run).
+    assert no_ingest == [manual["manual_id"]]
+
+
+def test_reingest_unknown_manual_returns_404(manuals_dir):
+    client = TestClient(app)
+    resp = client.post("/manuals/does-not-exist/reingest")
     assert resp.status_code == 404
 
 

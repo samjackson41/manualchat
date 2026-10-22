@@ -8,6 +8,8 @@ LangGraph graph (the "done when" criterion).
 import hashlib
 import json
 
+from contextlib import asynccontextmanager
+
 from fastapi import (
     BackgroundTasks,
     FastAPI,
@@ -31,9 +33,17 @@ from backend import retrieval
 from backend import slicer
 from backend import storage
 from backend import thumbnails
-from backend.schemas import Manual, Vehicle
+from backend.schemas import IngestProgress, Manual, Vehicle
 
-app = FastAPI(title="ManualChat API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # A crash leaves a manual at `processing` with no live worker. Error those
+    # on startup so the upload dialog stops showing an endless bar and the
+    # reader can re-ingest instead.
+    ingest.recover_stuck_manuals()
+    yield
+
+app = FastAPI(title="ManualChat API", version="0.1.0", lifespan=lifespan)
 
 # The Next.js dev server (localhost:3000) calls this API from the browser, so
 # allow that origin during local development.
@@ -231,6 +241,29 @@ def update_manual(manual_id: str, req: ManualUpdate) -> Manual:
     if manual is None:
         raise HTTPException(status_code=404, detail="manual not found")
     return manual
+
+
+@app.post("/manuals/{manual_id}/reingest")
+def reingest_manual(manual_id: str, background_tasks: BackgroundTasks) -> Manual:
+    """Restart the pipeline for a manual that failed or was interrupted.
+
+    The stored PDF and its progress record survive a crash (DECISIONS U1), so a
+    failed ingest is recovered by re-running it, not by re-uploading. A manual
+    already being ingested is reported busy and left alone.
+    """
+    manual = storage.get_manual(manual_id)
+    if manual is None:
+        raise HTTPException(status_code=404, detail="manual not found")
+    if ingest.is_ingesting(manual_id):
+        raise HTTPException(
+            status_code=409, detail="this manual is already being ingested"
+        )
+
+    updated = storage.update_manual(
+        manual_id, status="processing", progress=IngestProgress()
+    )
+    background_tasks.add_task(ingest.ingest_in_background, manual_id)
+    return updated
 
 
 @app.delete("/manuals/{manual_id}")
