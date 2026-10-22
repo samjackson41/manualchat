@@ -112,6 +112,8 @@
 
 ## What is left
 
+- Production readiness: `PRODUCTION_READINESS.md` lists the work to serve 2 to
+  5 users at one time. Each item is marked Now, MVP+1, MVP+2, or Later.
 - The RAG pipeline, in phases. The ingest stage (Task 1), chunking and
   indexing (Task 3), real retrieval behind the tools (Task 4), and the
   automated eval (Task 7) are done. The prototype runs against the 56-page
