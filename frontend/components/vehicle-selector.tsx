@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useVehicles } from "@/app/vehicle-runtime";
+import { useIngestTrace } from "@/app/ingest-runtime";
 import { VehiclePicker } from "@/components/vehicle-picker";
 import { forgetManualBytes } from "@/lib/pdf-cache";
 import { ingestStatusText } from "@/lib/ingest-progress";
@@ -79,6 +80,7 @@ function ManageVehicleDialog({
   const [manualError, setManualError] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [busyManualId, setBusyManualId] = useState<string | null>(null);
+  const { watch } = useIngestTrace();
 
   const anyProcessing = manuals.some((manual) => manual.status === "processing");
 
@@ -178,6 +180,7 @@ function ManageVehicleDialog({
     setManualError(null);
     try {
       const updated = await reingestManual(manual.manual_id);
+      watch(updated.manual_id, updated);
       setManuals((prev) =>
         prev.map((m) => (m.manual_id === updated.manual_id ? updated : m)),
       );

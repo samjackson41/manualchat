@@ -30,7 +30,7 @@
   chunks of a disabled manual. The vehicle dialog shows each manual's
   description, status, page count, and chunk count, with an enable switch and a
   two-step delete. A failed manual shows a Retry button that restarts the
-  ingest from the stored PDF.
+  ingest from the stored PDF and shows the same progress link as a new upload.
 
 - Agent graph: the agent runs a supervisor, worker, and synthesize topology.
   The supervisor decides whether the worker keeps searching the manual or the

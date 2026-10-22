@@ -3,6 +3,7 @@ import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatRuntimeProvider } from "./chat-runtime";
+import { IngestProvider } from "./ingest-runtime";
 import { ThemeProvider } from "./theme-runtime";
 import { VehicleProvider } from "./vehicle-runtime";
 import { ViewerProvider } from "./viewer-runtime";
@@ -26,9 +27,11 @@ export default function RootLayout({
         <ThemeProvider>
           <TooltipProvider>
             <VehicleProvider>
-              <ViewerProvider>
-                <ChatRuntimeProvider>{children}</ChatRuntimeProvider>
-              </ViewerProvider>
+              <IngestProvider>
+                <ViewerProvider>
+                  <ChatRuntimeProvider>{children}</ChatRuntimeProvider>
+                </ViewerProvider>
+              </IngestProvider>
             </VehicleProvider>
           </TooltipProvider>
         </ThemeProvider>

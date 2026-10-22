@@ -14,7 +14,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { VehiclePicker } from "@/components/vehicle-picker";
 import {
-  getManual,
   listManuals,
   uploadManual,
   type Manual,
@@ -27,6 +26,7 @@ import {
   ingestStatusText,
 } from "@/lib/ingest-progress";
 import { useVehicles } from "@/app/vehicle-runtime";
+import { useIngestTrace } from "@/app/ingest-runtime";
 
 // Ingest runs in the background after the upload, so the list below refreshes
 // while any manual is still processing.
@@ -64,15 +64,13 @@ export function ManualUpload() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Manual | null>(null);
-  const [uploadedId, setUploadedId] = useState<string | null>(null);
-  const [watched, setWatched] = useState<Manual | null>(null);
   const [manuals, setManuals] = useState<Manual[]>([]);
   const [stageStartedAt, setStageStartedAt] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
   const anyProcessing = manuals.some((manual) => manual.status === "processing");
 
-  const watching = watched?.status === "processing";
+  const { watched, watching, watch, stop } = useIngestTrace();
   const locked = busy || watching;
 
   const stage = watched?.progress.stage ?? null;
@@ -124,28 +122,6 @@ export function ManualUpload() {
     setStageStartedAt(stage === null ? null : Date.now());
   }, [stage]);
 
-  // The watched manual is polled on its own, so the toast and the panel keep up
-  // while the dialog is closed.
-  useEffect(() => {
-    if (!uploadedId) return;
-    let cancelled = false;
-    const refresh = () => {
-      getManual(uploadedId)
-        .then((record) => {
-          if (!cancelled) setWatched(record);
-        })
-        .catch(() => {
-          // Keep the last known record when a refresh fails.
-        });
-    };
-    refresh();
-    const timer = setInterval(refresh, POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [uploadedId]);
-
   useEffect(() => {
     if (!watched || watched.status === "processing") return;
     if (watched.status === "ready") {
@@ -156,9 +132,8 @@ export function ManualUpload() {
     } else {
       setError("The ingest of this manual failed. Read the backend log.");
     }
-    setUploadedId(null);
-    setWatched(null);
-  }, [watched]);
+    stop();
+  }, [watched, stop]);
 
   function reset() {
     setVehicleId(activeVehicleId);
@@ -190,8 +165,7 @@ export function ManualUpload() {
         manual,
         ...previous.filter((item) => item.manual_id !== manual.manual_id),
       ]);
-      setUploadedId(manual.manual_id);
-      setWatched(manual);
+      watch(manual.manual_id, manual);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
