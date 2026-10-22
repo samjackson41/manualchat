@@ -333,9 +333,10 @@ def ingest_manual(manual_id: str, converter=None) -> IngestResult:
     storage.update_manual(
         manual_id,
         page_count=probe.page_count,
-        status="ready",
+        # Stay `processing`: chunking and indexing run after conversion, and the
+        # manual is only `ready` once `index_manual` records the chunk count.
         progress=IngestProgress(
-            stage="done", completed=probe.page_count, total=probe.page_count
+            stage="convert", completed=probe.page_count, total=probe.page_count
         ),
     )
     return result

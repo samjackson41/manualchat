@@ -10,8 +10,9 @@
   matches an existing manual of the same vehicle is refused.
 
 - Ingest: an upload converts the PDF in the background and marks the manual
-  `processing`. When the conversion finishes, the manual is `ready`. While it
-  works, the upload dialog shows a progress bar and a time estimate.
+  `processing`. The manual stays `processing` through indexing and becomes
+  `ready` once its chunks are counted. While it works, the upload dialog shows
+  a progress bar and a time estimate.
 
 - Ingest runs in a separate process, so a memory kill takes that process, not
   the server. The manual's PDF and its progress record survive a crash. On

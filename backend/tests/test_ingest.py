@@ -181,7 +181,8 @@ def test_ingest_manual_writes_pages_tables_and_record():
 
     manual = storage.get_manual(manual_id)
     assert manual.page_count == 2
-    assert manual.status == "ready"
+    # Conversion alone does not make a manual ready; indexing is the next step.
+    assert manual.status == "processing"
 
 
 def test_ingest_manual_reports_page_progress(monkeypatch):
@@ -214,8 +215,8 @@ def test_ingest_manual_reports_page_progress(monkeypatch):
     assert seen[0] == ("probe", 0, 0)
     assert ("convert", 1, 2) in seen
     assert ("convert", 2, 2) in seen
-    assert seen[-1] == ("done", 2, 2)
-    assert storage.get_manual(manual_id).progress.stage == "done"
+    assert seen[-1] == ("convert", 2, 2)
+    assert storage.get_manual(manual_id).progress.stage == "convert"
 
 
 def test_ingest_manual_refuses_a_manual_with_no_text_layer():

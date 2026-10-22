@@ -332,7 +332,7 @@ def index_manual(manual_id: str, *, embed=None, on_progress=None) -> int:
         _read_pages(manual_id), _read_tables(manual_id), manual.vehicle_id, manual_id
     )
     if not chunks:
-        storage.update_manual(manual_id, chunk_count=0)
+        storage.update_manual(manual_id, chunk_count=0, status="ready")
         return 0
 
     embed_fn = embed or embed_texts
@@ -363,7 +363,7 @@ def index_manual(manual_id: str, *, embed=None, on_progress=None) -> int:
     client.upsert(
         collection_name=get_settings().qdrant_collection, points=points, wait=True
     )
-    storage.update_manual(manual_id, chunk_count=len(chunks))
+    storage.update_manual(manual_id, chunk_count=len(chunks), status="ready")
     return len(chunks)
 
 
