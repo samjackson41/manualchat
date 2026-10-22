@@ -213,7 +213,7 @@ def build_converter(settings: Settings) -> object:
     )
     pipeline.accelerator_options = AcceleratorOptions(
         num_threads=settings.ingest_threads,
-        device="auto",
+        device=settings.ingest_device,
     )
     pipeline.table_batch_size = settings.ingest_batch_size
     pipeline.layout_batch_size = settings.ingest_batch_size

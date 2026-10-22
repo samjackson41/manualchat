@@ -190,6 +190,9 @@ class Settings(BaseSettings):
     ingest_table_mode: str = "FAST"
     ingest_threads: int = 2
     ingest_batch_size: int = 1
+    # Docling's compute device. "cpu" keeps the converter off any GPU the host
+    # may expose and bounds torch to the host's system memory (DECISIONS D14).
+    ingest_device: str = "cpu"
 
     # --- Chunking (DECISIONS D9-D13) ---
     # Split prose on section headings and keep each table as one chunk (D9).
