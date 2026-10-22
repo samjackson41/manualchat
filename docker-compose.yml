@@ -7,6 +7,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    # Bound the container so an ingest that outgrows the host's RAM kills the
+    # pipeline, not the whole desktop (SPIKE_FINDINGS §7). Tune per machine via
+    # BACKEND_MEM_LIMIT, e.g. `BACKEND_MEM_LIMIT=12g docker compose up backend`.
+    mem_limit: ${BACKEND_MEM_LIMIT:-10g}
     environment:
       # Passed through from the host shell. Never hardcoded or committed.
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
