@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getManual, type Manual } from "@/lib/api";
+import { getManual, listManuals, type Manual } from "@/lib/api";
 
 // One ingest can be tracked and surfaced from anywhere in the app: a fresh
 // upload in the upload dialog, or a retry from the manage-vehicle dialog. This
@@ -67,6 +67,29 @@ export function IngestProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       clearInterval(timer);
+    };
+  }, [watchingId]);
+
+  // Resume a manual that is already processing on load, so a reload does not
+  // drop the progress link. This also re-runs after a watch ends, in case
+  // another manual is still processing.
+  useEffect(() => {
+    if (watchingId) return;
+    let cancelled = false;
+    listManuals()
+      .then((all) => {
+        if (cancelled) return;
+        const processing = all.find((manual) => manual.status === "processing");
+        if (processing) {
+          setWatchingId(processing.manual_id);
+          setWatched(processing);
+        }
+      })
+      .catch(() => {
+        // A failed discovery must not block a real upload or retry.
+      });
+    return () => {
+      cancelled = true;
     };
   }, [watchingId]);
 
