@@ -64,7 +64,7 @@ export default function Home() {
               : "Chat History"}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-2">
-            <ThreadList />
+            <ThreadList onActivate={() => setPanel("chat")} />
           </div>
         </aside>
 
