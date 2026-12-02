@@ -22,7 +22,7 @@ export function MobileNav({
   return (
     <nav
       aria-label="Primary"
-      className="bg-topbar border-border flex shrink-0 border-t lg:hidden"
+      className="bg-topbar border-border flex shrink-0 border-t pb-[env(safe-area-inset-bottom)] lg:hidden"
     >
       {ITEMS.map(({ id, label, Icon }) => (
         <button
