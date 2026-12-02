@@ -26,7 +26,7 @@ export function TopBar({
   const { models, model, setModel } = useModelSelection();
 
   return (
-    <header className="bg-topbar border-border flex flex-col border-b pt-[env(safe-area-inset-top)]">
+    <header className="bg-topbar border-border flex flex-col border-b pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
       <div className="flex items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Image
