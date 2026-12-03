@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
+import { AuthGate } from "./auth-gate";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatRuntimeProvider } from "./chat-runtime";
 import { ThemeProvider } from "./theme-runtime";
@@ -25,11 +26,13 @@ export default function RootLayout({
       <body>
         <ThemeProvider>
           <TooltipProvider>
-            <VehicleProvider>
-              <ViewerProvider>
-                <ChatRuntimeProvider>{children}</ChatRuntimeProvider>
-              </ViewerProvider>
-            </VehicleProvider>
+            <AuthGate>
+              <VehicleProvider>
+                <ViewerProvider>
+                  <ChatRuntimeProvider>{children}</ChatRuntimeProvider>
+                </ViewerProvider>
+              </VehicleProvider>
+            </AuthGate>
           </TooltipProvider>
         </ThemeProvider>
       </body>

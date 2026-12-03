@@ -6,7 +6,8 @@
     "dev": "next dev -H 0.0.0.0",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "start": "next start"
+    "start": "next start",
+    "test:static": "node tests/auth-fetch.test.mjs"
   },
   "dependencies": {
     "@assistant-ui/core": "^0.3.28",
