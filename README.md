@@ -170,8 +170,8 @@ OpenRouter request entirely.
 | INGEST_USE_PRINTED_PAGE_NUMBERS | `false` | DECISIONS D12. Citations carry the physical PDF page number. |
 | INGEST_DO_TABLE_STRUCTURE | `true` | Docling reconstructs table structure. |
 | INGEST_TABLE_MODE | `FAST` | The Docling table mode. `FAST` keeps peak memory low. |
-| INGEST_THREADS | `2` | The Docling thread count. |
-| INGEST_BATCH_SIZE | `1` | The Docling batch size. |
+| INGEST_THREADS | `6` | DECISIONS D15. The Docling thread count. |
+| INGEST_BATCH_SIZE | `4` | DECISIONS D15. The Docling batch size. |
 | INGEST_CHUNK_STRUCTURE_AWARE | `true` | DECISIONS D9. Splits prose on section headings and keeps each table as one chunk. |
 | INGEST_CHUNK_TOKENS | `512` | DECISIONS D10. The prose chunk target in tokens. |
 | INGEST_CHUNK_OVERLAP_TOKENS | `64` | DECISIONS D11. Tokens shared between neighboring chunks. |
@@ -181,6 +181,7 @@ OpenRouter request entirely.
 | QDRANT_COLLECTION | `manualchat_chunks` | DECISIONS R4. The collection name. |
 | QDRANT_API_KEY | _(empty)_ | DECISIONS R5. Empty in development. Production supplies it through the environment. |
 | RETRIEVAL_EMBED_MODEL | `multi-qa-mpnet-base-dot-v1` | DECISIONS R6. The embedding model. |
+| RETRIEVAL_EMBED_BATCH_SIZE | `128` | DECISIONS R10. Chunks embedded per call while indexing. |
 | RETRIEVAL_RERANK_MODEL | `cross-encoder/ms-marco-MiniLM-L-6-v2` | DECISIONS R7. The reranker. |
 | RETRIEVAL_CANDIDATE_K | `50` | DECISIONS R8. Chunks fetched before the rerank. |
 | RETRIEVAL_TOP_N | `5` | DECISIONS R9. Chunks returned to the agent. |

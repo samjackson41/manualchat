@@ -44,6 +44,7 @@ There is no spike and no configuration churn.
 | D12 | Citations use the physical PDF page number. Manuals use different printed numbering, so the printed number is not recovered. The interface tells the user that the number is a PDF page number. | `false` | `ingest.use_printed_page_numbers` |
 | D13 | Token counter for chunking, the counter that `memory.tokenizer` already names | `cl100k_base` | `ingest.tokenizer` |
 | D14 | The Docker image ships CPU-only torch and torchvision (no CUDA) for the MVP | CPU | build-time, no key |
+| D15 | Docling conversion threads and batch size. Raised from `2`/`1` after measurement: 12 pages of the Rhino manual ran 3.07 s/page at `2`/`1` (1.5 GB peak, 40% CPU) and 2.78 s/page at `6`/`4` (1.9 GB peak, 62% CPU) on a 6-core/12-thread CPU. `6`/`4` is the knee; `12`/`8` added no speed (2.85 s/page) and more memory. | `6` / `4` | `ingest.threads`, `ingest.batch_size` |
 
 D1 to D3 apply to the Rhino and Johnson manuals.
 The Rhino came from an Acrobat Paper Capture pipeline, so it can carry the ghost OCR layer.
@@ -160,7 +161,7 @@ The entries below fix the values that the design left open, and the values that 
 | R7 | Reranker model for the second pass | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `retrieval.rerank_model` |
 | R8 | Candidate count handed to the reranker | `50` | `retrieval.candidate_k` |
 | R9 | Chunk count returned to the agent | `5` | `retrieval.top_n` |
-| R10 | Chunks embedded per call while indexing. Batching keeps peak memory low on a large manual, and it carries the upload dialog's indexing progress (U3). | `64` | `retrieval.embed_batch_size` |
+| R10 | Chunks embedded per call while indexing. Batching keeps peak memory low on a large manual, and it carries the upload dialog's indexing progress (U3). Chunks embed shortest-first so a batch does not pad every short chunk to its longest neighbour; that measured 1.46 to 2.99 chunks/s, about 2x, and vectors are restored to chunk order before the upsert. Raising the batch from `64` to `128` added another ~1.4x at flat memory. | `128` | `retrieval.embed_batch_size` |
 
 R3 keeps R1 for production.
 R1 names Qdrant Cloud in us-east-1.

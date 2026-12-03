@@ -10,6 +10,8 @@ sits outside the default run (DECISIONS T2/T3).
 import json
 import math
 import uuid
+
+import numpy as np
 from pathlib import Path
 
 import pytest
@@ -196,6 +198,32 @@ def test_index_manual_reports_chunk_progress():
     assert seen
     assert seen[-1] == (count, count)
     assert all(0 < done <= total == count for done, total in seen)
+
+
+def test_index_keeps_vectors_aligned_when_batches_reorder_by_length():
+    """Length bucketing reorders the embed calls; stored vectors must stay in
+    chunk order so the export zip pairs each chunk with its own vector."""
+    pages = {
+        1: "Short note.",
+        2: "A much longer paragraph about the carburettor jet needle clip position "
+        "and the effect of each setting on the air fuel mixture at part throttle.",
+        3: "Medium length text describing the tire pressure check procedure here.",
+    }
+    manual_id = _store_ingested_manual(pages)
+
+    def embed_by_text(texts):
+        # One distinct dim per text length, so a mispairing changes the vector.
+        return [[float(len(t)), float(sum(map(ord, t)))] for t in texts]
+
+    retrieval.index_manual(manual_id, embed=embed_by_text)
+
+    chunks = json.loads(
+        (storage.manual_dir(manual_id) / "chunks.json").read_text()
+    )
+    vectors = np.load(storage.manual_dir(manual_id) / "vectors.npz")["vectors"]
+    assert len(vectors) == len(chunks)
+    for chunk, vector in zip(chunks, vectors):
+        assert list(vector) == [float(len(chunk["text"])), float(sum(map(ord, chunk["text"])))]
 
 
 def test_search_is_scoped_to_vehicle():
