@@ -32,9 +32,12 @@ request without a clear instruction. Never read or print a secret, key, token, o
 - Keep the graph-shape wiki page current. When a change touches the LangGraph
   graph, an agent tool, or the graph state (`backend/agent/graph.py`,
   `backend/tools.py`), update the Mermaid diagram and tables on the wiki `Home`
-  page as part of that change. The wiki is a separate repo, checked out in the
-  workspace as `manualchat.wiki/`, and the page file is `manualchat.wiki/Home.md`
+  page as part of that change. The wiki is a separate repo, checked out next to
+  this one as `../manualchat.wiki/`, and the page file is
+  `../manualchat.wiki/Home.md`
   (rendered at https://github.com/samjackson41/manualchat/wiki/Home).
+- Do each change on its own branch, in its own worktree, and close the worktree
+  when its pull request merges. See `CONTRIBUTING.md`.
 
 ## Code graph
 
@@ -55,9 +58,12 @@ output is git-ignored.
 
 ## Where targeted rules live
 
-The instruction files live in the VS Code workspace `.github/` folder, one level
-above this repo. Their `applyTo` globs are relative to the workspace root:
+The instruction files live in `.github/instructions/` in this repo, and their
+`applyTo` globs are relative to the repo root:
 
 - `**/backend/**` → `.github/instructions/backend.instructions.md`
 - `**/frontend/**` → `.github/instructions/frontend.instructions.md`
 - `**/*.md` → `.github/instructions/docs.instructions.md`
+
+The skills live in `.github/skills/` in this repo. The repository-wide Copilot
+rules are in `.github/copilot-instructions.md`.

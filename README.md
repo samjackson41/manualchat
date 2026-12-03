@@ -57,7 +57,9 @@ manualchat/
   Makefile           # shared targets: backend, frontend, status, build, down
   README.md          # this file: run steps, API output, and the config tables
   AGENTS.md          # the rules for the coding agent
-  CONTRIBUTING.md    # branch, commit, and pull-request conventions
+  CONTRIBUTING.md    # branch, commit, pull-request, and worktree conventions
+  .github/           # Copilot rules, targeted instructions, and skills
+  graphify-out/      # the generated code and docs knowledge graph (git-ignored)
   project_proposal.md     # the capstone proposal
   project_brainstorming.md # the running idea and open-question notes
   SPECIFICATION.md   # the feature specification
@@ -248,22 +250,16 @@ OpenRouter models into the chat model picker. The model in use is DeepSeek V4
 Pro 0813 (`deepseek/deepseek-v4-pro-0813`). The OpenRouter API key goes into
 the Maestro panel, which stores it in VS Code SecretStorage.
 
-The VS Code workspace root sits one level above this repo, so most agent files
-live in the workspace `.github/` folder:
+The agent files all live in this repo, so the `applyTo` globs are relative to
+the repo root and read `**/backend/**`, `**/frontend/**`, and `**/*.md`:
 
-- `AGENTS.md` in this repo: the project rules for the coding agent.
-- `.github/copilot-instructions.md` at the workspace root: the same project
-  rules.
-- `.github/instructions/` at the workspace root: targeted rules for
-  `**/backend/**`, `**/frontend/**`, and `**/*.md`.
-- `.github/skills/` at the workspace root: the `simple-english` and
-  `open-pr` skills.
-- `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` in this
-  repo: GitHub reads these from the repository.
-
-The workspace agent files are local only. The `applyTo` globs are relative to
-the workspace root, so the workspace `.github/` folder is the right place for
-them.
+- `AGENTS.md`: the project rules for the coding agent.
+- `.github/copilot-instructions.md`: the same project rules for Copilot.
+- `.github/instructions/`: targeted rules for `**/backend/**`,
+  `**/frontend/**`, and `**/*.md`.
+- `.github/skills/`: the `simple-english` and `open-pr` skills.
+- `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md`: GitHub
+  reads these from the repository.
 
 ### Code graph (graphify)
 

@@ -28,9 +28,15 @@ Put this rule in every subagent prompt that explores code. Use
 
 Do each change on its own branch, in its own worktree:
 
-1. Create both before you edit: `git worktree add ../manualchat-<topic> -b <type>/<topic>`.
+1. Create both before you edit:
+   `git worktree add .claude/worktrees/<topic> -b <type>/<topic>`.
 2. Work and commit there, in Conventional Commits.
 3. Push the branch and open a pull request into `main` when the work is ready.
-4. After the pull request merges, remove the worktree
-   (`git worktree remove ../manualchat-<topic>`) and delete the branch
-   (`git branch -d <type>/<topic>`).
+4. After the pull request merges, close the worktree in one pass:
+   `git switch main && git pull --ff-only`, then
+   `git worktree remove .claude/worktrees/<topic>`,
+   `git branch -d <type>/<topic>`, and `git worktree prune`.
+
+Move any git-ignored output, such as a `graphify-out/` rebuild, into the main
+checkout before you remove the tree. See `CONTRIBUTING.md` for the full
+close-out rules.
