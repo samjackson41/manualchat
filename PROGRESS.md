@@ -103,14 +103,12 @@
   `SPIKE_FINDINGS.md` stays tracked.
 
 - Dev coding assistant: VS Code Copilot Chat with OpenRouter models (the
-  OpenRouter Maestro extension, model `deepseek/deepseek-v4-pro-0813`). Repo
-  rules live in `AGENTS.md`. The other agent files live in the workspace
-  `.github/` folder one level above this repo: `copilot-instructions.md`,
-  `instructions/`, and `skills/` with the `simple-english` and `open-pr`
-  skills. The `open-pr` skill opens one PR per branch with the `gh` CLI. The
-  workspace agent files are local only.
-  `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` stay
-  tracked in this repo.
+  OpenRouter Maestro extension, model `deepseek/deepseek-v4-pro-0813`). All the
+  agent files live in this repo: `AGENTS.md`, `.github/copilot-instructions.md`,
+  `.github/instructions/`, and `.github/skills/` with the `simple-english` and
+  `open-pr` skills. The `open-pr` skill opens one PR per branch with the `gh`
+  CLI. `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` stay
+  tracked too.
 - Monitoring (MVP+1): LangSmith traces every OpenRouter model call
   (`backend/tracing.py`, wired into `backend/llm.py`). One `llm` run per call
   records the model slug, the token usage, the wall-clock latency, and any
