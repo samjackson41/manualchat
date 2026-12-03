@@ -162,3 +162,173 @@ def test_import_rejects_hash_mismatch(tmp_path):
                 data = b"[{}]"
             dst.writestr(item, data)
     assert _post_import(client, vehicle.vehicle_id, buf.getvalue()).status_code == 400
+
+
+def test_staged_import_reads_zip_from_bucket(tmp_path, monkeypatch):
+    """A zip over the Cloud Run request limit is staged in the bucket first."""
+    client = TestClient(app)
+    zip_bytes = _export_zip(tmp_path, _indexed_manual_id())
+    staged: dict[str, bytes] = {}
+    deleted: list[str] = []
+
+    monkeypatch.setattr(
+        storage, "staged_url", lambda name, size=None: f"https://upload/{name}"
+    )
+    monkeypatch.setattr(storage, "read_staged_bytes", lambda name: staged[name])
+    monkeypatch.setattr(storage, "delete_staged", deleted.append)
+
+    upload = client.post(
+        "/manuals/import/staged-url",
+        params={"name": "manual.zip", "size": len(zip_bytes)},
+    )
+    assert upload.status_code == 200, upload.text
+    gcs_path = upload.json()["gcs_path"]
+    assert gcs_path.startswith("imports/")
+    assert upload.json()["url"].startswith("https://upload/")
+
+    staged[gcs_path] = zip_bytes
+    vehicle = storage.store_vehicle("V")
+    resp = client.post(
+        "/manuals/import",
+        data={"vehicle_id": vehicle.vehicle_id, "gcs_path": gcs_path},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["chunk_count"] == 1
+    assert deleted == [gcs_path]
+
+
+def test_import_requires_exactly_one_source(tmp_path):
+    client = TestClient(app)
+    vehicle = storage.store_vehicle("V")
+
+    neither = client.post("/manuals/import", data={"vehicle_id": vehicle.vehicle_id})
+    assert neither.status_code == 400
+
+    both = client.post(
+        "/manuals/import",
+        data={"vehicle_id": vehicle.vehicle_id, "gcs_path": "imports/x/y.zip"},
+        files={"file": ("manual.zip", b"x", "application/zip")},
+    )
+    assert both.status_code == 400
+
+
+def test_import_rejects_staged_path_outside_staging_prefix():
+    client = TestClient(app)
+    vehicle = storage.store_vehicle("V")
+    resp = client.post(
+        "/manuals/import",
+        data={"vehicle_id": vehicle.vehicle_id, "gcs_path": "manuals/x/source.pdf"},
+    )
+    assert resp.status_code == 400
+
+
+def test_staged_url_rejected_without_gcs_backend():
+    client = TestClient(app)
+    resp = client.post(
+        "/manuals/import/staged-url",
+        params={"name": "manual.zip", "size": 10},
+    )
+    assert resp.status_code == 400
+
+
+def test_staged_url_is_refused_over_the_size_limit():
+    client = TestClient(app)
+    limit = get_settings().import_max_bytes
+    resp = client.post(
+        "/manuals/import/staged-url",
+        params={"name": "manual.zip", "size": limit + 1},
+    )
+    assert resp.status_code == 400
+    assert "size over the limit" in resp.json()["detail"]
+
+
+def test_import_failure_after_store_leaves_no_manual(tmp_path, monkeypatch):
+    """A failure past the first write must not leave an orphan manual."""
+    client = TestClient(app, raise_server_exceptions=False)
+    source_id = _indexed_manual_id()
+    zip_bytes = _export_zip(tmp_path, source_id)
+    target = storage.store_vehicle("V")
+
+    created: list[str] = []
+    real_store = storage.store_manual
+
+    def store_then_remember(*args, **kwargs):
+        manual = real_store(*args, **kwargs)
+        created.append(manual.manual_id)
+        return manual
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("vector upsert failed")
+
+    monkeypatch.setattr(storage, "store_manual", store_then_remember)
+    monkeypatch.setattr(retrieval, "upsert_vectors", boom)
+
+    resp = _post_import(client, target.vehicle_id, zip_bytes)
+    assert resp.status_code == 500
+
+    assert len(created) == 1
+    manual_id = created[0]
+    assert storage.get_manual(manual_id) is None
+    assert not storage.manual_dir(manual_id).exists()
+    # Only the source manual survives; the failed import is fully rolled back.
+    assert [m.manual_id for m in storage.list_manuals()] == [source_id]
+
+
+def test_failed_staged_import_deletes_the_staged_object(tmp_path, monkeypatch):
+    client = TestClient(app, raise_server_exceptions=False)
+    zip_bytes = _export_zip(tmp_path, _indexed_manual_id())
+    staged: dict[str, bytes] = {}
+    deleted: list[str] = []
+
+    monkeypatch.setattr(
+        storage, "staged_url", lambda name, size=None: f"https://upload/{name}"
+    )
+    monkeypatch.setattr(storage, "read_staged_bytes", lambda name: staged[name])
+    monkeypatch.setattr(storage, "delete_staged", deleted.append)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(retrieval, "upsert_vectors", boom)
+
+    upload = client.post(
+        "/manuals/import/staged-url",
+        params={"name": "manual.zip", "size": len(zip_bytes)},
+    )
+    gcs_path = upload.json()["gcs_path"]
+    staged[gcs_path] = zip_bytes
+
+    vehicle = storage.store_vehicle("V")
+    resp = client.post(
+        "/manuals/import",
+        data={"vehicle_id": vehicle.vehicle_id, "gcs_path": gcs_path},
+    )
+    assert resp.status_code == 500
+    assert deleted == [gcs_path]
+
+
+def test_duplicate_zip_import_returns_409(tmp_path):
+    client = TestClient(app)
+    zip_bytes = _export_zip(tmp_path, _indexed_manual_id())
+    target = storage.store_vehicle("V")
+
+    first = _post_import(client, target.vehicle_id, zip_bytes)
+    assert first.status_code == 200, first.text
+
+    second = _post_import(client, target.vehicle_id, zip_bytes)
+    assert second.status_code == 409
+    assert "already uploaded" in second.json()["detail"]
+
+
+def test_import_rejects_zip_over_member_limit(tmp_path, monkeypatch):
+    client = TestClient(app)
+    monkeypatch.setenv("IMPORT_MAX_MEMBERS", "3")
+    get_settings.cache_clear()
+    try:
+        zip_bytes = _export_zip(tmp_path, _indexed_manual_id())
+        target = storage.store_vehicle("V")
+        resp = _post_import(client, target.vehicle_id, zip_bytes)
+        assert resp.status_code == 400
+        assert "members, over the limit" in resp.json()["detail"]
+    finally:
+        get_settings.cache_clear()
