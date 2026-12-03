@@ -96,6 +96,15 @@ See `README.md`, or use the Makefile (`make help` for all targets):
 - Terminal 1: `make backend`  (FastAPI on :8000)
 - Terminal 2: `make frontend` (Next.js on :3000)
 
+The test suite runs from `backend/` and needs the `ingest` and `dev` groups,
+because the ingest tests import Docling:
+
+```bash
+cd backend
+uv sync --frozen --group ingest --group dev
+uv run --no-sync pytest -q     # 145 passed, 1 deselected
+```
+
 ## Secrets
 
 Never commit `OPENROUTER_API_KEY` (or any key/token). It is supplied at runtime:

@@ -10,7 +10,7 @@ The backend is a plain HTTP service. It returns JSON and streams text, so a phon
 
 The document search already runs on one machine with no network. Two small models do the search: an embedder that turns text into a list of numbers, and a reranker that orders the results. The vector index lives in a directory on disk (Qdrant local mode). Only the model call leaves the machine.
 
-Ingest is the heavy step. It turns a PDF into text and tables with Docling. The deployment plan already moves ingest into a separate job, away from the serving image. See [DEPLOYMENT.md](DEPLOYMENT.md).
+Ingest is the heavy step. It turns a PDF into text and tables with Docling. The deployed service cannot ingest: ingest still runs on one machine, and the result arrives as a zip. The planned Cloud Run Job (Milestone 3) is not built. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Mobile app, same backend
 
@@ -51,7 +51,7 @@ A middle path exists: keep the search on the phone and the model in the cloud or
 
 ## The offline package
 
-One fact makes the offline path easier. The deployment plan already defines a package for a processed manual. The zip from Milestone 2 in [DEPLOYMENT.md](DEPLOYMENT.md) holds the PDF, the page text, the tables, the chunks, and the vectors. The offline app downloads that zip once, or ships it bundled, and then needs no ingest. It still runs the embedder and the reranker on the phone, but not Docling. The vectors in the zip save the work of indexing the whole manual; the app only embeds each new question.
+One fact makes the offline path easier. Milestone 2 in [DEPLOYMENT.md](DEPLOYMENT.md) already defines a package for a processed manual. The zip holds the PDF, the page text, the tables, the chunks, and the vectors. The offline app downloads that zip once, or ships it bundled, and then needs no ingest. It still runs the embedder and the reranker on the phone, but not Docling. The vectors in the zip save the work of indexing the whole manual; the app only embeds each new question.
 
 ## iPhone 16 and Apple Intelligence
 

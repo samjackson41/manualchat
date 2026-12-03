@@ -106,15 +106,17 @@ Last-checked: 2026-10-20
 
 | Item | Decision |
 |---|---|
-| R1 | The region is us-east-1, the closest one. GCP `us-east1` for Cloud Run and GCS. Qdrant Cloud runs in us-east-1. |
+| R1 | The regions are `us-east1` for GCP (Cloud Run and GCS) and `us-east4` for Qdrant Cloud. Redis stays on AWS `us-east-1` (R2). |
 | R2 | Redis stays on its existing AWS us-east-1 Essentials tier. The cross-cloud hop is accepted. Latency results in the eval reopen the question. |
-| R11 | Production Qdrant uses the Qdrant Cloud free tier in `us-east-1` (`QDRANT_URL`, `QDRANT_API_KEY`). Self-hosting on a GCE VM is the fallback if the tier caps out. |
-| R12 | Access is Identity-Aware Proxy with an email allowlist, on both the API and the frontend origin. The app is not public, and no shared API key ships in the frontend bundle. |
-| R13 | The export machine and the serving service pin the same `RETRIEVAL_EMBED_MODEL` revision. The export manifest records the model and revision, and the import refuses a mismatch, so stored and query vectors share one space. |
+| R11 | Production Qdrant uses the Qdrant Cloud free tier in `us-east4` (`QDRANT_URL`, `QDRANT_API_KEY`). Self-hosting on a GCE VM is the fallback if the tier caps out. |
+| R12 | Access is Identity-Aware Proxy with an email allowlist, on both the API and the frontend origin. The app is not public, and no shared API key ships in the frontend bundle. Not implemented yet: see `DEPLOY_RUNBOOK_GCP.md`. |
+| R13 | The export machine and the serving service use the same `RETRIEVAL_EMBED_MODEL`. The export manifest records the model name and the vector dimension, and the import refuses a mismatch, so stored and query vectors share one space. Only the model name is checked. There is no revision field and no revision pinning. |
+| R14 | The collection carries keyword payload indexes on `vehicle_id` and `manual_id`, created by `_ensure_collection` on every import and index run (`upsert_vectors` calls it, `backend/retrieval.py`; there is no startup hook). Qdrant Cloud refuses a filter on an unindexed key and self-hosted Qdrant does not, so without the indexes every cloud import fails with a 500. |
+| R15 | A zip over 32 MiB reaches the service through GCS, not the request body. `POST /manuals/import/staged-url` starts a resumable upload under `imports/`, the client PUTs the zip, and `POST /manuals/import` takes `gcs_path`. `gcs_path` must start with `imports/`. The staged object is deleted after a successful import. |
 
 For prototyping, everything except OpenRouter runs on the development machine (16 GB of RAM).
 Qdrant, storage, and the models run locally.
-R1, R2, and R11 to R13 hold for a production deployment.
+R1, R2, and R11 to R15 hold for a production deployment.
 
 ## Upload idempotency
 
@@ -132,7 +134,7 @@ R1, R2, and R11 to R13 hold for a production deployment.
 |---|---|
 | M1 | A manual can be disabled. The record, the files, and the index stay in place. The retrieval search excludes the chunks of a disabled manual, and the manual can be re-enabled at any time. API: `PATCH /manuals/{manual_id}` with `{"enabled": true/false}`. |
 | M2 | Delete is permanent. `DELETE /manuals/{manual_id}` purges the chunks of the manual from Qdrant, then removes the record and its directory (PDF, page text, tables). There is no undo, so the UI asks for confirmation. The purge runs first. If the purge fails, the record stays in place and the deletion can be retried. |
-| M3 | Manuals cannot be renamed. A manual keeps the display name it was uploaded with. |
+| M3 | A manual can be renamed. `PATCH /manuals/{manual_id}` with `{"display_name": ...}` changes the display name and leaves the id, files, and index in place. |
 
 ## Spec ledger storage
 
@@ -163,7 +165,7 @@ The entries below fix the values that the design left open, and the values that 
 | R10 | Chunks embedded per call while indexing. Batching keeps peak memory low on a large manual, and it carries the upload dialog's indexing progress (U3). | `64` | `retrieval.embed_batch_size` |
 
 R3 keeps R1 for production.
-R1 names Qdrant Cloud in us-east-1.
+R1 names Qdrant Cloud in us-east4 and GCP in us-east1.
 The local service is a development choice, so an ingest run and a query need no network and no credentials.
 
 Source: https://qdrant.tech/documentation/ and
