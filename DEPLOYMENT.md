@@ -18,7 +18,7 @@ and calls to the live API.
 | URL | `https://manualchat-api-761625447878.us-east1.run.app` |
 | Image | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:v2` |
 | Files | `gs://manualchat-data`, `US-EAST1`, uniform bucket-level access on, public access prevention enforced |
-| Search | Qdrant Cloud `us-east4`, cluster `f7dd9ce9-c4d6-4ff5-83a7-1dccf51d4f1a`, v1.20.3, free tier, at `https://f7dd9ce9-c4d6-4ff5-83a7-1dccf51d4f1a.us-east4-0.gcp.cloud.qdrant.io` |
+| Search | Qdrant Cloud `us-east4`, cluster `<cluster-id>`, v1.20.3, free tier, at `<QDRANT_URL>` |
 | Secrets | `openrouter-api-key`, `qdrant-api-key`, `qdrant-url` |
 | Deploy account | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
 

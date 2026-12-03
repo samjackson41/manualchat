@@ -14,7 +14,7 @@ Checked on 2026-12-03.
 | Revision | Cloud Run | `manualchat-api-00004-bmg` |
 | Image | Artifact Registry | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:v2` |
 | Files | GCS `manualchat-data` | `US-EAST1`, uniform bucket-level access, public access prevention enforced |
-| Search | Qdrant Cloud | `https://f7dd9ce9-c4d6-4ff5-83a7-1dccf51d4f1a.us-east4-0.gcp.cloud.qdrant.io` |
+| Search | Qdrant Cloud | `<QDRANT_URL>` |
 | Secrets | Secret Manager | `openrouter-api-key`, `qdrant-api-key`, `qdrant-url` |
 | Deploy SA | IAM | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
 
