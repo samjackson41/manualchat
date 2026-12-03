@@ -287,13 +287,22 @@ def _payload(chunk: ChunkPayload) -> dict:
 
 
 def _ensure_collection(client, dim: int) -> None:
-    from qdrant_client.models import Distance, VectorParams
+    from qdrant_client.models import Distance, PayloadSchemaType, VectorParams
 
     collection = get_settings().qdrant_collection
     if not client.collection_exists(collection):
         client.create_collection(
             collection_name=collection,
             vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
+        )
+    # Qdrant Cloud refuses filters on unindexed keys (self-hosted does not), and
+    # every query filters by vehicle_id and manual_id. Creating an existing index
+    # is a no-op, so this also repairs collections made before the indexes existed.
+    for field in ("vehicle_id", "manual_id"):
+        client.create_payload_index(
+            collection_name=collection,
+            field_name=field,
+            field_schema=PayloadSchemaType.KEYWORD,
         )
 
 

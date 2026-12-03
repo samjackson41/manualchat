@@ -37,6 +37,7 @@ env vars case-insensitively, so:
 
 from functools import lru_cache
 import json
+import sys
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -268,6 +269,15 @@ class Settings(BaseSettings):
     langsmith_project: str = "manualchat"
     langsmith_endpoint: str = "https://api.smith.langchain.com"
 
+    # --- Zip import limits (DEPLOYMENT M2) ---
+    # A staged upload hands out a write-capable GCS URL, so it must be bounded:
+    # `import_max_bytes` caps the bytes the client may store, and the zip itself
+    # is refused before extraction if it exceeds `import_max_decompressed_bytes`
+    # in total or `import_max_members` entries (a zip bomb guard).
+    import_max_bytes: int = 1_073_741_824  # 1 GiB, the deployed container ceiling
+    import_max_decompressed_bytes: int = 1_073_741_824  # 1 GiB, matches the container
+    import_max_members: int = 10_000
+
     @field_validator("model_options", "cors_origins", mode="before")
     @classmethod
     def _split_comma_list(cls, value):
@@ -313,3 +323,43 @@ def get_settings() -> Settings:
 def model_label(slug: str) -> str:
     """Friendly dropdown label for a model slug, falling back to the slug tail."""
     return _MODEL_LABELS.get(slug, slug.rsplit("/", 1)[-1])
+
+
+_LOCALHOST_ORIGINS = frozenset(
+    {"http://localhost:3000", "http://127.0.0.1:3000"}
+)
+
+
+def cors_is_default_dev(settings: Settings) -> bool:
+    """True when CORS_ORIGINS is still the local-dev default or empty.
+
+    Services are detected by their backend: the GCS backend only runs in a
+    deployment, where a dev default would block every browser preflight.
+    """
+    origins = {o.rstrip("/") for o in settings.cors_origins}
+    return settings.storage_backend == "gcs" and (
+        not origins or origins <= _LOCALHOST_ORIGINS
+    )
+
+
+def warn_on_cors_default(settings: Settings) -> None:
+    """Log a prominent warning when a deployment looks misconfigured."""
+    if cors_is_default_dev(settings):
+        print(
+            "MANUALCHAT CORS MISCONFIGURATION: STORAGE_BACKEND=gcs but "
+            "CORS_ORIGINS is unset or still the localhost dev default; every "
+            "browser preflight will be blocked. Set CORS_ORIGINS to the "
+            "frontend origin(s).",
+            file=sys.stderr,
+        )
+
+
+def ingest_dependencies_available() -> bool:
+    """True when the pipeline (Docling + torchvision) can be imported.
+
+    The deployed serving image omits the `ingest` group, so `POST /manuals`
+    must refuse cleanly instead of accepting an upload it can never finish.
+    """
+    from importlib.util import find_spec
+
+    return find_spec("docling") is not None and find_spec("torchvision") is not None
