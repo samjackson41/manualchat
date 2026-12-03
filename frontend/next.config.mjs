@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Static export to `out/` so Firebase Hosting can serve the app (DEPLOYMENT 9).
+  output: "export",
+  // The export has no Next image optimizer.
+  images: { unoptimized: true },
   // react-pdf ships an ES-module PDF.js worker; the SWC minifier (default on
   // Next < 15) cannot minify it, so fall back to Terser here (react-pdf docs).
   swcMinify: false,
