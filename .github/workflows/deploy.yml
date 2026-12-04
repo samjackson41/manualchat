@@ -1,0 +1,412 @@
+name: Deploy (GCP)
+
+# Build once, promote the same artifact from staging to production. Staging and
+# production share one immutable image and one static export; only the Cloud Run
+# traffic pointer and the Firebase Hosting channel move.
+#
+# Auth is Workload Identity Federation: GitHub presents an OIDC token, the
+# `github-actions` pool provider accepts it only for this repository, and
+# `gha-deploy` impersonates the runtime SA. No service-account key exists.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "staging = deploy a new revision at 0% traffic; production = promote the tested revision"
+        type: choice
+        options: [staging, production]
+        default: staging
+      revision:
+        description: "Production only: revision to promote. Blank = whatever the 'staging' tag points at."
+        type: string
+        required: false
+
+permissions:
+  contents: write # prod promotion tags the promoted commit (vX.Y.Z)
+  id-token: write # request the GitHub OIDC token for WIF
+
+concurrency:
+  group: deploy-${{ github.event.inputs.target || 'staging' }}
+  cancel-in-progress: false
+
+env:
+  # Public-by-design Firebase web app config, mirrored from frontend/deploy.sh.
+  # No secret reaches the bundle; access control is the Firebase Auth gate in
+  # backend/auth.py. The backend URL is the shared service both stages point at.
+  NEXT_PUBLIC_FIREBASE_API_KEY: AIzaSyAnVPTgNUTqWpZCr7zWHEtp3JIWoJ58O8Q
+  NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: manualchat-516620.firebaseapp.com
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: manualchat-516620
+  NEXT_PUBLIC_FIREBASE_APP_ID: 1:761625447878:web:119f44cd67a73c65f6f6c7
+  NEXT_PUBLIC_BACKEND_URL: https://manualchat-api-jox7caakiq-ue.a.run.app
+
+jobs:
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    # A file read, not a build. Promotion reuses the tested artifact, so this
+    # must not become a second build path.
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: read
+        name: Read VERSION
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION is not MAJOR.MINOR.PATCH: '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build-backend:
+    name: Build backend image
+    needs: [version]
+    runs-on: ubuntu-latest
+    # Only main builds: a fork PR must never obtain deploy credentials. A
+    # production promote rebuilds nothing, so skip the build jobs there.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || inputs.target == 'staging')
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - id: meta
+        name: Image reference
+        env:
+          REPO: ${{ vars.GCP_ARTIFACT_REPO }}
+          SERVICE: ${{ vars.GCP_RUN_SERVICE }}
+        run: echo "image=${REPO}/${SERVICE}:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to Artifact Registry
+        id: docker-auth
+        env:
+          REGION: ${{ vars.GCP_REGION }}
+        run: |
+          echo "username=oauth2accesstoken" >> "$GITHUB_OUTPUT"
+          token="$(gcloud auth print-access-token)"
+          # The token is short-lived but still a credential: mask it so it can
+          # never surface in a step log.
+          echo "::add-mask::${token}"
+          echo "password=${token}" >> "$GITHUB_OUTPUT"
+          echo "registry=${REGION}-docker.pkg.dev" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ steps.docker-auth.outputs.registry }}
+          username: ${{ steps.docker-auth.outputs.username }}
+          password: ${{ steps.docker-auth.outputs.password }}
+
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: backend
+          push: true
+          tags: ${{ steps.meta.outputs.image }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+  build-frontend:
+    name: Build frontend export
+    needs: [version]
+    runs-on: ubuntu-latest
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || inputs.target == 'staging')
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build static export
+        working-directory: frontend
+        run: npm run build
+
+      # Built once, reused by the staging deploy and by the promote job, so
+      # production never rebuilds what staging already served.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-out
+          path: frontend/out
+          if-no-files-found: error
+
+  deploy-staging:
+    name: Deploy staging (0% traffic)
+    needs: [build-backend, build-frontend]
+    runs-on: ubuntu-latest
+    environment: staging
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || inputs.target == 'staging')
+    outputs:
+      revision: ${{ steps.deploy.outputs.revision }}
+      staging_url: ${{ steps.deploy.outputs.staging_url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: frontend-out
+          path: frontend/out
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+          # firebase-tools internally calls google-auth-library, which reads
+          # only this file — it ignores the gcloud credential store. Asking
+          # `auth` to export the file is what lets one identity do both deploys.
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Deploy revision with tag, no traffic
+        id: deploy
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION }}
+          SERVICE: ${{ vars.GCP_RUN_SERVICE }}
+          RUN_SA: ${{ vars.GCP_RUN_SA }}
+          IMAGE: ${{ needs.build-backend.outputs.image }}
+          ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com
+        run: |
+          set -euo pipefail
+          # `--no-traffic --tag staging` is required: it creates the revision,
+          # points the stable `staging---` URL at it, and leaves production at
+          # 100% on the current revision. Never deploy without both flags.
+          #
+          # `^|^` delimits the env list because AUTH_ALLOWED_EMAILS contains
+          # commas and the CORS origin contains `:`/`/`; `|` appears in neither.
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --project "$PROJECT" \
+            --service-account "$RUN_SA" \
+            --no-traffic \
+            --tag staging \
+            --allow-unauthenticated \
+            --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=https://${PROJECT}.web.app" \
+            --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
+            --format 'value(status.latestCreatedRevisionName)' > revision.txt
+
+          REVISION="$(cat revision.txt)"
+          # `value(...)` does not apply JMESPath filters, so flatten the traffic
+          # entries and pick the tagged one. Fall back to the stable name
+          # pattern if the tag URL is absent (first deploy after a rename).
+          STAGING_URL="$(gcloud run services describe "$SERVICE" \
+            --region "$REGION" --project "$PROJECT" --flatten=status.traffic \
+            --format='value[separator="|"](status.traffic.tag,status.traffic.url)' \
+            | awk -F'|' '$1=="staging"{print $2}')"
+          if [ -z "$STAGING_URL" ]; then
+            STAGING_URL="https://staging---$(gcloud run services describe "$SERVICE" \
+              --region "$REGION" --project "$PROJECT" \
+              --format='get(status.url)' | sed 's|https://||')"
+          fi
+          {
+            echo "revision=$REVISION"
+            echo "staging_url=$STAGING_URL"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Staging backend"
+            echo ""
+            echo "- revision: \`$REVISION\` (0% traffic)"
+            echo "- url: $STAGING_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy staging frontend channel
+        working-directory: frontend
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          # 30d is the API maximum. Keeping the pointer periodic is fine: a push
+          # to main resets it, and promote happens soon after staging passes.
+          npx --yes firebase-tools@15.38.1 hosting:channel:deploy staging \
+            --project "$PROJECT" \
+            --expires 30d \
+            --non-interactive
+
+  smoke-test-staging:
+    name: Smoke test staging
+    needs: [deploy-staging, version]
+    runs-on: ubuntu-latest
+    steps:
+      # /health must be 200 (liveness) and /models must be 401 with no token:
+      # that pair proves the app-layer Firebase gate is live. A run that
+      # cannot show both fails, which blocks any promote.
+      - name: Assert health 200 and /models 401
+        env:
+          BASE_URL: ${{ needs.deploy-staging.outputs.staging_url }}
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          status() {
+            curl -sS -o /dev/null -w '%{http_code}' \
+              --retry 10 --retry-delay 6 --retry-all-errors \
+              --max-time 300 "$1"
+          }
+
+          health="$(status "$BASE_URL/health")"
+          models="$(status "$BASE_URL/models")"
+          echo "/health -> $health" >> "$GITHUB_STEP_SUMMARY"
+          echo "/models -> $models" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$health" != "200" ]; then
+            echo "::error::/health returned $health (expected 200)"
+            exit 1
+          fi
+          if [ "$models" != "401" ]; then
+            echo "::error::/models returned $models (expected 401 — auth gate not enforced)"
+            exit 1
+          fi
+
+          # The revision must report the version this commit claims. A mismatch
+          # means staging is serving a different build than the one promoted.
+          served="$(curl -sS --retry 5 --retry-delay 6 --max-time 60 "$BASE_URL/health" \
+            | tr -d '\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          echo "/health version -> ${served:-<none>} (expected $EXPECTED_VERSION)" \
+            >> "$GITHUB_STEP_SUMMARY"
+          if [ "$served" != "$EXPECTED_VERSION" ]; then
+            echo "::error::staging reports version '${served:-<none>}', VERSION says $EXPECTED_VERSION"
+            exit 1
+          fi
+
+  promote-prod:
+    name: Promote to production (manual)
+    # `needs: version` only reads the VERSION file so the release tag is right;
+    # it is not a build. Promotion reuses the tested artifact and must not
+    # rebuild. Only a human dispatching this workflow on main moves the pointer.
+    needs: [version]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.target == 'production'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Fetch tags so the tag check below can see an existing release.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Shift Cloud Run traffic
+        id: shift
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION }}
+          SERVICE: ${{ vars.GCP_RUN_SERVICE }}
+          REQUESTED: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          # Traffic entries carry either `percent` (serving) or `tag` (addressable
+          # but not serving). The tag survives a promote, so it is the pointer.
+          traffic() {
+            gcloud run services describe "$SERVICE" --region "$REGION" \
+              --project "$PROJECT" --flatten=status.traffic \
+              --format="value[separator=|]($1)"
+          }
+          current="$(traffic 'status.traffic.percent,status.traffic.revisionName' | awk -F'|' '$1=="100"{print $2}')"
+          staged="$(traffic 'status.traffic.tag,status.traffic.revisionName' | awk -F'|' '$1=="staging"{print $2}')"
+          revision="${REQUESTED:-$staged}"
+          if [ -z "$revision" ]; then
+            echo "::error::Nothing to promote: the staging tag is empty and no revision input was given"
+            exit 1
+          fi
+          echo "Promoting $revision (was $current)"
+          gcloud run services update-traffic "$SERVICE" \
+            --to-revisions "${revision}=100" \
+            --region "$REGION" --project "$PROJECT"
+          {
+            echo "### Production backend"
+            echo ""
+            echo "- promoted: \`$revision\` -> 100%"
+            echo "- previous (rollback target): \`$current\`"
+            echo ""
+            echo 'Roll back with:'
+            echo '```'
+            echo "gcloud run services update-traffic $SERVICE --to-revisions=${current}=100 --region $REGION --project $PROJECT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Promote frontend channel to live
+        working-directory: frontend
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          SITE: ${{ vars.FIREBASE_SITE }}
+        run: |
+          set -euo pipefail
+          # Clone the exact version staging served instead of rebuilding `out/`,
+          # so production gets identical bytes (the pointer-only model).
+          npx --yes firebase-tools@15.38.1 hosting:clone "$SITE:staging" "$SITE:live" \
+            --project "$PROJECT" \
+            --non-interactive
+
+      - name: Verify production
+        env:
+          API_URL: ${{ env.NEXT_PUBLIC_BACKEND_URL }}
+          SITE: ${{ vars.FIREBASE_SITE }}
+        run: |
+          set -euo pipefail
+          SITE_URL="https://${SITE}.web.app"
+          status() {
+            curl -sS -o /dev/null -w '%{http_code}' \
+              --retry 10 --retry-delay 6 --retry-all-errors \
+              --max-time 300 "$1"
+          }
+          health="$(status "$API_URL/health")"
+          models="$(status "$API_URL/models")"
+          site="$(status "$SITE_URL")"
+          {
+            echo "prod /health -> $health"
+            echo "prod /models -> $models"
+            echo "prod site -> $site"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$health" = "200" ] || { echo "::error::/health returned $health"; exit 1; }
+          [ "$models" = "401" ] || { echo "::error::/models returned $models"; exit 1; }
+          [ "$site" = "200" ] || { echo "::error::site returned $site"; exit 1; }
+
+      - name: Tag the release
+        # Last, so a failed deploy or verification leaves no tag claiming a
+        # release that never happened. A re-promote of the same commit is a
+        # no-op here rather than an error.
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::notice::${tag} already exists; leaving it in place"
+            exit 0
+          fi
+          git tag -a "$tag" -m "Release ${tag}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${tag}"
+          echo "tagged ${GITHUB_SHA} as ${tag}" >> "$GITHUB_STEP_SUMMARY"

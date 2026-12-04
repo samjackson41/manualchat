@@ -1,6 +1,26 @@
 /** @type {import('next').NextConfig} */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// The repo-root VERSION file is the source of truth; the export bakes it in so
+// a deployed bundle can report what it is without a network call. CI overrides
+// both values with the git SHA it actually built.
+const version = readFileSync(
+  fileURLToPath(new URL("../VERSION", import.meta.url)),
+  "utf8",
+).trim();
+
 const nextConfig = {
   reactStrictMode: true,
+  // The export bakes the version in; `env` values reach the client bundle only
+  // because they are read at build time from a public file, never a secret.
+  env: {
+    NEXT_PUBLIC_APP_VERSION: version,
+    // An explicit value wins so a local build can be labelled; GITHUB_SHA is
+    // what CI has. Config `env` overrides process.env, hence the lookup here.
+    NEXT_PUBLIC_APP_COMMIT:
+      process.env.NEXT_PUBLIC_APP_COMMIT ?? process.env.GITHUB_SHA ?? "",
+  },
   // Static export to `out/` so Firebase Hosting can serve the app (DEPLOYMENT 9).
   output: "export",
   // The export has no Next image optimizer.

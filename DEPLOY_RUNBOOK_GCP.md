@@ -10,13 +10,14 @@ Checked on 2026-12-03.
 
 | Part | Service | Value |
 |---|---|---|
-| Compute | Cloud Run `manualchat-api` | `https://manualchat-api-761625447878.us-east1.run.app` |
-| Revision | Cloud Run | `manualchat-api-00004-bmg` |
-| Image | Artifact Registry | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:v2` |
+| Compute | Cloud Run `manualchat-api` | `https://manualchat-api-jox7caakiq-ue.a.run.app` |
+| Staging URL | Cloud Run tag | `--tag staging` → `https://staging---manualchat-api-jox7caakiq-ue.a.run.app` (0% traffic) |
+| Image | Artifact Registry | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:sha-<git-sha>` |
 | Files | GCS `manualchat-data` | `US-EAST1`, uniform bucket-level access, public access prevention enforced |
 | Search | Qdrant Cloud | `<QDRANT_URL>` |
 | Secrets | Secret Manager | `openrouter-api-key`, `qdrant-api-key`, `qdrant-url` |
-| Deploy SA | IAM | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+| Runtime SA | IAM | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+| CI/CD SA | IAM | `gha-deploy@manualchat-516620.iam.gserviceaccount.com` (WIF only, no key) |
 
 The Qdrant endpoint is not a secret. The Qdrant API key is. Read it from Secret
 Manager when a command needs it, and never write it into a file:
@@ -25,14 +26,13 @@ Manager when a command needs it, and never write it into a file:
 gcloud secrets versions access latest --secret=qdrant-api-key --project manualchat-516620
 ```
 
-The service runs private (`--no-allow-unauthenticated`). An anonymous call gets
-403. Authenticated calls need an identity token:
+The service runs `--allow-unauthenticated` on purpose. `backend/auth.py` is then
+the only gate: it needs a Firebase ID token whose email is on the allowlist.
+An anonymous call gets 401 on every route except `/health`:
 
 ```bash
-TOKEN=$(gcloud auth print-identity-token)
-curl -H "Authorization: Bearer $TOKEN" \
-  https://manualchat-api-761625447878.us-east1.run.app/health
-# {"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}
+curl -i https://manualchat-api-jox7caakiq-ue.a.run.app/models   # 401
+curl -i https://manualchat-api-jox7caakiq-ue.a.run.app/health   # 200 {"status":"ok",...}
 ```
 
 ## One-time setup (already done)
@@ -88,20 +88,20 @@ a local build and push. `backend/Dockerfile` needs BuildKit for its
 replacement. That failure is unverified: no Cloud Build run exists to confirm
 it.
 
-Bump `TAG` on every deploy. `v2` is live and `v1` is the older image. Run this
-to see the tags (`v1` is `sha256:a024b937…`, `v2` is `sha256:6a38033c…`):
+CI tags every image with the full git SHA, so an image name always identifies
+its source commit. Keep that convention here: a stale image can then never
+masquerade as a current one.
 
 ```bash
 gcloud artifacts docker tags list \
   us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api
 ```
 
-A rebuild that keeps an old tag leaves a stale image under a name that looks
-current:
+For a manual build, tag with the commit you are building:
 
 ```bash
 P=manualchat-516620
-TAG=v3                     # bump this tag on every deploy
+TAG=sha-$(git rev-parse HEAD)
 IMG=us-east1-docker.pkg.dev/$P/cloud-run-source-deploy/manualchat-api:$TAG
 
 docker build -f backend/Dockerfile -t $IMG backend
@@ -113,16 +113,17 @@ gcloud run deploy manualchat-api \
   --memory 1Gi \
   --timeout 300 \
   --service-account manualchat-deploy@$P.iam.gserviceaccount.com \
-  --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest" \
-  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,QDRANT_URL=$(gcloud secrets versions access latest --secret=qdrant-url --project $P),AUTH_ENABLED=true,FIREBASE_PROJECT_ID=$P,AUTH_ALLOWED_EMAILS=<comma-separated-emails>,CORS_ORIGINS=https://manualchat-516620.web.app" \
+  --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
+  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,AUTH_ENABLED=true,FIREBASE_PROJECT_ID=$P,AUTH_ALLOWED_EMAILS=sfjax4102@gmail.com,sfjaxspam@gmail.com,CORS_ORIGINS=https://manualchat-516620.web.app" \
   --allow-unauthenticated \
   --project $P
 ```
 
-The live revision sets `QDRANT_URL` inline with the same endpoint the
-`qdrant-url` secret holds; the command above reads it from the secret. Either
-source works, and the two values match (checked with `gcloud run services
-describe`).
+All three secrets arrive through `--update-secrets`, so no value is written
+into a shell history or a repository file.
+
+This is the emergency path. Normal deploys go through GitHub Actions, which
+tags the revision instead of sending traffic to it (see "CI/CD" below).
 
 `GOOGLE_CLOUD_PROJECT` is set on the live revision. Keep it: the
 `google-cloud-storage` client reads the project from the environment.
@@ -197,13 +198,13 @@ both, returns 400.
 
 The static export is served at `https://manualchat-516620.web.app`.
 
-```bash
-cd frontend
-# one-time: create a service-account key with roles/firebase.admin
-# gcloud iam service-accounts keys create deploy-key.json \
-#   --iam-account manualchat-deploy@manualchat-516620.iam.gserviceaccount.com
-# export GOOGLE_APPLICATION_CREDENTIALS="$PWD/deploy-key.json"
+CI deploys it (see "CI/CD" below). To deploy by hand, you need a local
+credential, and no service-account key is required — your own `gcloud` login is
+enough, because firebase-tools falls back to Application Default Credentials:
 
+```bash
+gcloud auth application-default login
+cd frontend
 ./deploy.sh               # staging channel (default)
 ./deploy.sh --channel live
 ```
@@ -213,6 +214,194 @@ the backend URL baked in, then `firebase-tools deploy --only hosting`. The
 `NEXT_PUBLIC_*` values are public-by-design (see `frontend/lib/firebase.ts` and
 `frontend/.env.example`); no secret reaches the bundle. `frontend/firebase.json`
 sets the SPA rewrite, `cleanUrls`, and `X-Frame-Options: DENY`.
+
+## CI/CD: staging then manual promotion
+
+`.github/workflows/deploy.yml` builds each artifact once and moves pointers
+instead of rebuilding. `ci.yml` still runs lint/tests on pull requests.
+
+| Stage | Trigger | Effect |
+|---|---|---|
+| version | push to `main` | reads `VERSION`, fails if it is not `MAJOR.MINOR.PATCH` |
+| build | push to `main` | image `sha-<git-sha>` pushed; `out/` uploaded as an artifact |
+| staging | same run, automatic | new revision `--no-traffic --tag staging`; Firebase channel `staging` |
+| smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value |
+| production | `workflow_dispatch` → `production` | traffic to the staged revision; channel `staging` cloned to `live`; commit tagged `vX.Y.Z` |
+
+So yes: a merge to `main` deploys to staging automatically. It does **not**
+touch production traffic — the revision is created behind a tag at 0% and the
+release only moves when a human runs the promote.
+
+### Versions
+
+`VERSION` at the repo root is the source of truth and is `MAJOR.MINOR.PATCH`
+(starting at `0.1.0`). Three other files carry a copy because each build
+context needs its own — `backend/pyproject.toml`, `backend/version.py` (the
+image copies only `backend/`) and `frontend/package.json`. Never edit those by
+hand:
+
+```bash
+python3 scripts/version.py              # print the current version
+python3 scripts/version.py bump patch   # 0.1.0 -> 0.1.1
+python3 scripts/version.py bump minor   # 0.1.1 -> 0.2.0
+python3 scripts/version.py bump major   # 0.2.0 -> 1.0.0
+```
+
+`backend/tests/test_version.py` fails when the copies disagree, so CI catches a
+partial bump on the PR. The version surfaces in two places: `GET /health`
+returns `{"status": ..., "version": "0.1.0", ...}`, and the running build shows
+`v0.1.0 · <short-sha>` under the top bar. The smoke test compares the served
+version with `VERSION`, so staging cannot silently run a different build than
+the one being promoted.
+
+Producing a release tag is part of promotion, not of building: `vX.Y.Z` is
+created on the promoted commit after production verification passes, so a
+failed deploy never leaves a tag behind. Re-promoting the same version is a
+no-op.
+
+Versioning is repo-wide, not per-app, on purpose: one commit ships one image
+and one export, and `deploy.yml` promotes the pair together. Independent
+frontend and backend versions would imply they can ship separately, which this
+pipeline does not do.
+
+### Promote
+
+Actions → **Deploy to GCP** → *Run workflow* → branch `main`, `target:
+production`. Leave `revision` empty to promote whatever the `staging` tag
+points at, or name a revision to promote an older one. The job prints the
+previous revision in its summary as the rollback target.
+
+### Roll back
+
+Cloud Run keeps old revisions; they are never deleted, so rollback is a pointer
+move and takes seconds.
+
+```bash
+gcloud run services update-traffic manualchat-api \
+  --to-revisions=<previous-revision>=100 \
+  --region us-east1 --project manualchat-516620
+```
+
+List candidates, newest last:
+
+```bash
+gcloud run revisions list --service manualchat-api \
+  --region us-east1 --project manualchat-516620
+```
+
+Roll the frontend back the same way, by re-releasing an earlier version:
+
+```bash
+gcloud alpha firebase hosting releases list --site manualchat-516620
+cd frontend
+firebase hosting:rollback --project manualchat-516620   # or clone an older version to live
+```
+
+Releases are tagged `vX.Y.Z`, so the version a user reports maps to a commit:
+
+```bash
+git tag -l 'v*' --sort=-v:refname | head      # newest releases first
+git show v0.1.0 --stat                        # what shipped in that release
+git describe --tags --always                  # which release a commit is in
+```
+
+To roll back to a release that was promoted earlier, find its revision
+(`git show v0.1.0` gives the commit; the revision name is on the image tag
+`sha-<git-sha>`) and move traffic to it with the command above.
+
+### One-time CI setup (already done)
+
+No service-account JSON key exists anywhere. GitHub proves its identity with an
+OIDC token (Workload Identity Federation), which is bound to this repository and
+to `refs/heads/main`.
+
+```bash
+P=manualchat-516620
+REGION=us-east1
+
+gcloud iam service-accounts create gha-deploy --project $P \
+  --display-name "GitHub Actions deploy"
+
+gcloud iam workload-identity-pools create github-actions \
+  --project $P --location global --display-name "GitHub Actions"
+gcloud iam workload-identity-pools providers create-oidc github \
+  --project $P --location global \
+  --workload-identity-pool github-actions \
+  --display-name "GitHub OIDC" \
+  --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.actor=assertion.actor,attribute.ref=assertion.ref,attribute.aud=assertion.aud" \
+  --attribute-condition "assertion.repository=='samjackson41/manualchat' && assertion.ref=='refs/heads/main'"
+
+POOL=$(gcloud iam workload-identity-pools describe github-actions \
+  --project $P --location global --format 'value(name)')
+
+gcloud iam service-accounts add-iam-policy-binding \
+  gha-deploy@$P.iam.gserviceaccount.com --project $P \
+  --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/${POOL}/attribute.repository/samjackson41/manualchat"
+
+for R in roles/run.developer roles/artifactregistry.writer \
+         roles/secretmanager.secretAccessor roles/firebasehosting.admin \
+         roles/serviceusage.serviceUsageConsumer; do
+  gcloud projects add-iam-policy-binding $P --member \
+    "serviceAccount:gha-deploy@$P.iam.gserviceaccount.com" --role $R --condition=None
+done
+
+# Deploying *as* the runtime SA requires acting as it.
+gcloud iam service-accounts add-iam-policy-binding \
+  manualchat-deploy@$P.iam.gserviceaccount.com --project $P \
+  --role roles/iam.serviceAccountUser \
+  --member "serviceAccount:gha-deploy@$P.iam.gserviceaccount.com"
+```
+
+The `attribute-condition` is the security boundary: without it any GitHub
+repository could impersonate the CI account. It is checked at token exchange,
+before any GCP API call. The workflow also gates the deploy jobs on
+`github.ref == 'refs/heads/main'`, so a pull request from a fork can build but
+cannot deploy.
+
+`roles/run.developer` covers `services.update` (deploy) but not `setIamPolicy`,
+which `--allow-unauthenticated` needs. Rather than grant project-wide
+`roles/run.admin`, that one permission is bound to the service alone:
+
+```bash
+gcloud run services add-iam-policy-binding manualchat-api \
+  --region us-east1 --project $P \
+  --member "serviceAccount:gha-deploy@$P.iam.gserviceaccount.com" \
+  --role roles/run.admin
+```
+
+Repository variables (Settings → Secrets and variables → Actions → Variables).
+No secrets, because nothing here is sensitive:
+
+| Variable | Value |
+|---|---|
+| `GCP_PROJECT_ID` | `manualchat-516620` |
+| `GCP_REGION` | `us-east1` |
+| `GCP_RUN_SERVICE` | `manualchat-api` |
+| `GCP_ARTIFACT_REPO` | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy` |
+| `GCP_WIF_PROVIDER` | `projects/761625447878/locations/global/workloadIdentityPools/github-actions/providers/github` |
+| `GCP_CI_SA` | `gha-deploy@manualchat-516620.iam.gserviceaccount.com` |
+| `GCP_RUN_SA` | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+| `FIREBASE_SITE` | `manualchat-516620` |
+
+Backend secrets are never copied into GitHub. The deploy step passes
+`--update-secrets`, so Cloud Run reads them from Secret Manager at deploy time
+through the CI account's `secretmanager.secretAccessor`.
+
+### Cost
+
+About $0/month.
+
+| Item | Cost |
+|---|---|
+| GitHub Actions on a public repo | free, unmetered |
+| WIF and IAM | free |
+| Cloud Run (`min-instances=0`) | free tier: 2M requests, 180k vCPU-s, 360k GiB-s per month |
+| Firebase Hosting | free Spark plan: 10 GB storage, 360 MB/day transfer |
+| Artifact Registry | ~$0–0.10/month for the images kept |
+| Secret Manager | free tier covers 3 secrets and 10k access ops |
+
 
 ## Access control (Firebase Auth, R12 alternative)
 
