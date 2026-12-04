@@ -24,7 +24,7 @@ on:
         required: false
 
 permissions:
-  contents: read
+  contents: write # prod promotion tags the promoted commit (vX.Y.Z)
   id-token: write # request the GitHub OIDC token for WIF
 
 concurrency:
@@ -42,8 +42,31 @@ env:
   NEXT_PUBLIC_BACKEND_URL: https://manualchat-api-jox7caakiq-ue.a.run.app
 
 jobs:
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    # A file read, not a build. Promotion reuses the tested artifact, so this
+    # must not become a second build path.
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: read
+        name: Read VERSION
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION is not MAJOR.MINOR.PATCH: '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
   build-backend:
     name: Build backend image
+    needs: [version]
     runs-on: ubuntu-latest
     # Only main builds: a fork PR must never obtain deploy credentials. A
     # production promote rebuilds nothing, so skip the build jobs there.
@@ -98,6 +121,7 @@ jobs:
 
   build-frontend:
     name: Build frontend export
+    needs: [version]
     runs-on: ubuntu-latest
     if: >-
       github.ref == 'refs/heads/main' &&
@@ -224,7 +248,7 @@ jobs:
 
   smoke-test-staging:
     name: Smoke test staging
-    needs: deploy-staging
+    needs: [deploy-staging, version]
     runs-on: ubuntu-latest
     steps:
       # /health must be 200 (liveness) and /models must be 401 with no token:
@@ -233,6 +257,7 @@ jobs:
       - name: Assert health 200 and /models 401
         env:
           BASE_URL: ${{ needs.deploy-staging.outputs.staging_url }}
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           status() {
@@ -255,10 +280,23 @@ jobs:
             exit 1
           fi
 
+          # The revision must report the version this commit claims. A mismatch
+          # means staging is serving a different build than the one promoted.
+          served="$(curl -sS --retry 5 --retry-delay 6 --max-time 60 "$BASE_URL/health" \
+            | tr -d '\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          echo "/health version -> ${served:-<none>} (expected $EXPECTED_VERSION)" \
+            >> "$GITHUB_STEP_SUMMARY"
+          if [ "$served" != "$EXPECTED_VERSION" ]; then
+            echo "::error::staging reports version '${served:-<none>}', VERSION says $EXPECTED_VERSION"
+            exit 1
+          fi
+
   promote-prod:
     name: Promote to production (manual)
-    # No `needs:`: promotion reuses the tested artifact and must not rebuild.
-    # Only a human dispatching this workflow on main can move the pointer.
+    # `needs: version` only reads the VERSION file so the release tag is right;
+    # it is not a build. Promotion reuses the tested artifact and must not
+    # rebuild. Only a human dispatching this workflow on main moves the pointer.
+    needs: [version]
     if: >-
       github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
@@ -267,6 +305,10 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Fetch tags so the tag check below can see an existing release.
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
@@ -350,3 +392,21 @@ jobs:
           [ "$health" = "200" ] || { echo "::error::/health returned $health"; exit 1; }
           [ "$models" = "401" ] || { echo "::error::/models returned $models"; exit 1; }
           [ "$site" = "200" ] || { echo "::error::site returned $site"; exit 1; }
+
+      - name: Tag the release
+        # Last, so a failed deploy or verification leaves no tag claiming a
+        # release that never happened. A re-promote of the same commit is a
+        # no-op here rather than an error.
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::notice::${tag} already exists; leaving it in place"
+            exit 0
+          fi
+          git tag -a "$tag" -m "Release ${tag}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${tag}"
+          echo "tagged ${GITHUB_SHA} as ${tag}" >> "$GITHUB_STEP_SUMMARY"
