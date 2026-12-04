@@ -21,12 +21,23 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-group ingest
 
+# Bake the retrieval models into the image so a cold start never downloads them
+# from the Hugging Face Hub (unauthenticated + rate-limited) before the first
+# query. The two names below must match the RETRIEVAL_EMBED_MODEL and
+# RETRIEVAL_RERANK_MODEL defaults in backend/config.py; runtime is then offline
+# so a mismatch fails fast instead of silently hitting the network again.
+ENV HF_HOME=/app/hf-cache
+RUN /app/.venv/bin/python -c \
+    "from sentence_transformers import SentenceTransformer, CrossEncoder; import torch; SentenceTransformer('multi-qa-mpnet-base-dot-v1'); CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2', activation_fn=torch.nn.Sigmoid())"
+ENV HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
+
 # The package source (the build context is `backend/`).
 COPY . ./backend
 
 # The service is stateless — it reads and writes GCS and Qdrant Cloud, never
 # local disk — so it runs as a non-root user.
-RUN useradd --create-home appuser
+RUN useradd --create-home appuser && chmod -R a+rX /app/hf-cache
 USER appuser
 
 EXPOSE 8080

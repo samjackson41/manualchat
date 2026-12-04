@@ -5,6 +5,7 @@ calling `llm.chat` directly — this is what proves the reply went through the
 LangGraph graph (the "done when" criterion).
 """
 
+import asyncio
 import hashlib
 import io
 import json
@@ -23,6 +24,8 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from contextlib import asynccontextmanager
+
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 import numpy as np
@@ -45,7 +48,18 @@ from backend import storage
 from backend import thumbnails
 from backend.schemas import ChunkPayload, ImportManifest, Manual, Vehicle
 
-app = FastAPI(title="ManualChat API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Run LLM-bound torch/model loads in a worker so the startup probe returns
+    # before the slow sentence-transformers import and first search.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        await asyncio.get_running_loop().run_in_executor(pool, retrieval.warm_models)
+    yield
+
+
+app = FastAPI(title="ManualChat API", version="0.1.0", lifespan=lifespan)
 
 # Where a client stages an oversized import zip before naming it in
 # POST /manuals/import. Kept out of the `manuals/` namespace on purpose.

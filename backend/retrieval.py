@@ -229,6 +229,19 @@ def rerank_chunks(
     return ranked[:top_n]
 
 
+def warm_models() -> None:
+    """Load both retrieval models before the first search (Task 3).
+
+    SentenceTransformer and CrossEncoder import torch and load weights on first
+    use; the serving image caches their files (Dockerfile), and this lifts them
+    into memory early so a cold start does not add the load to the first query's
+    latency.
+    """
+    settings = get_settings()
+    _sentence_transformer(settings.retrieval_embed_model)
+    _cross_encoder(settings.retrieval_rerank_model)
+
+
 # --- Qdrant (DECISIONS R3-R4) --------------------------------------------
 
 
