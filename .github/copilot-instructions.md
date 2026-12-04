@@ -11,8 +11,7 @@ backend, a Next.js frontend, and OpenRouter models. The rules that always apply:
 - Never commit or print a secret, key, token, or `.env` file.
 - Read `README.md`, `DECISIONS.md`, and `PROGRESS.md` at the start of a task.
   They hold the current state, the plan, and the ratified decisions.
-- Write docs and pull-request descriptions in plain English per the
-  `simple-english` skill (`.github/skills/simple-english/SKILL.md`).
+- Write docs and pull-request descriptions in plain English.
 - Use Conventional Commit messages, one small change at a time.
 - Run the checks named in the matching `.github/instructions/` file, and report
   their output.

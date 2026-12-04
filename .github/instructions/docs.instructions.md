@@ -6,8 +6,8 @@ applyTo: "**/*.md"
 
 # Docs
 
-Write plain English per the Simple English skill. Read
-`.github/skills/simple-english/SKILL.md` and apply its Document rules.
+Write plain English: short sentences, active voice, and one idea per
+paragraph.
 
 Keep the flat top-level docs in the repository root. Do not add a `docs/` tree.
 The only wiki is the companion `manualchat.wiki` repo, checked out next to this

@@ -58,7 +58,7 @@ manualchat/
   README.md          # this file: run steps, API output, and the config tables
   AGENTS.md          # the rules for the coding agent
   CONTRIBUTING.md    # branch, commit, pull-request, and worktree conventions
-  .github/           # Copilot rules, targeted instructions, and skills
+  .github/           # Copilot rules and targeted instructions
   graphify-out/      # the generated code and docs knowledge graph (git-ignored)
   project_proposal.md     # the capstone proposal
   project_brainstorming.md # the running idea and open-question notes
@@ -279,7 +279,6 @@ the repo root and read `**/backend/**`, `**/frontend/**`, and `**/*.md`:
 - `.github/copilot-instructions.md`: the same project rules for Copilot.
 - `.github/instructions/`: targeted rules for `**/backend/**`,
   `**/frontend/**`, and `**/*.md`.
-- `.github/skills/`: the `simple-english` and `open-pr` skills.
 - `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md`: GitHub
   reads these from the repository.
 
@@ -297,8 +296,8 @@ git-ignored.
 - Trace a link: `graphify path "build_graph" "search_manual"`
 - Explain a symbol: `graphify explain "build_graph"`
 
-The project-scoped skill is `.claude/skills/graphify/`. `CLAUDE.md` tells the
-agent to query the graph before a broad search.
+The `graphify` skill is not tracked in the repo. Install it in the local agent.
+`AGENTS.md` tells the agent to query the graph before a broad search.
 
 ## Deviations from DECISIONS.md (flagged, not silent)
 

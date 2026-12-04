@@ -30,9 +30,8 @@ graphify-out/
 
 # Each change runs in its own worktree under .claude/worktrees/ (CONTRIBUTING.md).
 .claude/worktrees/
-# Local tool state: the permission allowlist and the launch config.
-.claude/settings.local.json
-.claude/launch.json
+# Local tool state, not source.
+.claude/
 
 Makefile.local
 

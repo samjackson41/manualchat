@@ -26,8 +26,7 @@ request without a clear instruction. Never read or print a secret, key, token, o
   Never restate the obvious. Keep an in-code comment to two lines at most, and
   prefer one line. Move anything longer into the docstring, the top of the file,
   or the wiki.
-- Write docs and pull request descriptions in plain English per the
-  `simple-english` skill (`.github/skills/simple-english/SKILL.md`).
+- Write docs and pull request descriptions in plain English.
 - Update `PROGRESS.md` at the end of each session.
 - Keep the graph-shape wiki page current. When a change touches the LangGraph
   graph, an agent tool, or the graph state (`backend/agent/graph.py`,
@@ -65,5 +64,4 @@ The instruction files live in `.github/instructions/` in this repo, and their
 - `**/frontend/**` → `.github/instructions/frontend.instructions.md`
 - `**/*.md` → `.github/instructions/docs.instructions.md`
 
-The skills live in `.github/skills/` in this repo. The repository-wide Copilot
-rules are in `.github/copilot-instructions.md`.
+The repository-wide Copilot rules are in `.github/copilot-instructions.md`.
