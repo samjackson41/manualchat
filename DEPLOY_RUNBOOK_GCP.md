@@ -114,8 +114,8 @@ gcloud run deploy manualchat-api \
   --timeout 300 \
   --service-account manualchat-deploy@$P.iam.gserviceaccount.com \
   --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest" \
-  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,QDRANT_URL=$(gcloud secrets versions access latest --secret=qdrant-url --project $P)" \
-  --no-allow-unauthenticated \
+  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,QDRANT_URL=$(gcloud secrets versions access latest --secret=qdrant-url --project $P),AUTH_ENABLED=true,FIREBASE_PROJECT_ID=$P,AUTH_ALLOWED_EMAILS=<comma-separated-emails>,CORS_ORIGINS=https://manualchat-516620.web.app" \
+  --allow-unauthenticated \
   --project $P
 ```
 
@@ -127,9 +127,10 @@ describe`).
 `GOOGLE_CLOUD_PROJECT` is set on the live revision. Keep it: the
 `google-cloud-storage` client reads the project from the environment.
 
-`CORS_ORIGINS` is not set on the service, so it keeps the `localhost` default.
-Do not add it until a frontend host exists, and then set it to that exact
-origin.
+`--allow-unauthenticated` is intentional (gives `roles/run.invoker` to
+`allUsers`): `backend/auth.py` is then the sole gate, and only an allowed email
+gets through. `CORS_ORIGINS` is a comma-separated string in `backend/config.py`
+(a plain URL string is fine; writing it as JSON is not).
 
 ## Load a manual (zip import)
 
@@ -192,41 +193,46 @@ there is no revision pin (DECISIONS R13).
 `POST /manuals/import` takes exactly one of `file` or `gcs_path`. Neither, or
 both, returns 400.
 
-## Frontend (blocked, not deployed)
+## Frontend (deployed to Firebase Hosting)
 
-Nothing is published. Firebase is not added to the project.
-
-`firebase projects:list` answers "No projects found" and `addFirebase` returns
-403, so enabling the API did not attach the project. `frontend/firebase.json`
-and `frontend/.firebaserc` exist and name `manualchat-516620`, but the project
-is not a Firebase project, so a hosting deploy has no target.
-
-Adding Firebase cannot be done from the CLI with the current permissions. It
-needs one console step: Project settings, then Add Firebase to this project.
-Whether `firebase deploy` then works is **unverified**; it has not been tried.
-
-A build runs:
+The static export is served at `https://manualchat-516620.web.app`.
 
 ```bash
 cd frontend
-NEXT_PUBLIC_BACKEND_URL=https://manualchat-api-761625447878.us-east1.run.app npm run build
+# one-time: create a service-account key with roles/firebase.admin
+# gcloud iam service-accounts keys create deploy-key.json \
+#   --iam-account manualchat-deploy@manualchat-516620.iam.gserviceaccount.com
+# export GOOGLE_APPLICATION_CREDENTIALS="$PWD/deploy-key.json"
+
+./deploy.sh               # staging channel (default)
+./deploy.sh --channel live
 ```
 
-The app is a static export (`frontend/next.config.mjs` sets
-`output: "export"`). `frontend/out/` holds a build. Nothing serves it.
+`deploy.sh` runs `npm run build` with the public Firebase web-app config and
+the backend URL baked in, then `firebase-tools deploy --only hosting`. The
+`NEXT_PUBLIC_*` values are public-by-design (see `frontend/lib/firebase.ts` and
+`frontend/.env.example`); no secret reaches the bundle. `frontend/firebase.json`
+sets the SPA rewrite, `cleanUrls`, and `X-Frame-Options: DENY`.
 
-## Access control (R12, not implemented)
+## Access control (Firebase Auth, R12 alternative)
 
-The API is private, so the service is not open to the public. Identity-Aware
-Proxy with an email allowlist is not built.
+The API is protected at the app layer by `backend/auth.py`, not by IAP. Enable
+both Firebase Auth providers in the Firebase Console (Authentication → Sign-in
+method → Google, and Email/Password) — these console steps cannot be automated
+for a standalone project (the OAuth brand can't be created via the IAP API:
+`Project must belong to an organization`).
 
-IAP on Cloud Run needs a serverless load balancer in front of the service, then
-`gcloud beta run services update manualchat-api --iap` (Google's path; not run
-here). The `compute` API is not enabled, so no load balancer exists.
+The Cloud Run service runs `--allow-unauthenticated` (the runbook's deploy
+command above already sets it), so `backend/auth.py` is the sole gate. Verified
+2026-12-04 on the live revision:
 
-`frontend/lib/api.ts` can attach a Bearer token through `setAuthToken`, but no
-sign-in flow calls it, so the browser app cannot call the private API, with or
-without IAP. A browser build needs an Identity Platform sign-in that mints an
-ID token, or a proxy that attaches the IAP assertion.
+| Caller | Token | `/models` |
+|---|---|---|
+| anonymous | — | 401 |
+| browser | Firebase ID token, email not in allowlist | 401 `email is not allowed` |
+| browser | Firebase ID token, allowlisted email | 200 |
+| `gcloud` | identity token | 401 (the gate rejects a non-Firebase JWT) |
 
-The backend answers only to a `gcloud` identity token.
+A CORS preflight from `https://manualchat-516620.web.app` returns 200 with the
+matching `access-control-allow-origin`; any other origin is refused. `/health`
+remains open.

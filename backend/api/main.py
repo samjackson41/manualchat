@@ -27,7 +27,7 @@ from fastapi import (
 from contextlib import asynccontextmanager
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 import numpy as np
 import pymupdf
 from langchain_core.messages import HumanMessage
@@ -41,6 +41,7 @@ from backend.config import (
     warn_on_cors_default,
 )
 from backend.llm import LLMError
+from backend import auth
 from backend import ingest
 from backend import retrieval
 from backend import slicer
@@ -76,10 +77,29 @@ _settings = get_settings()
 # allowed origins come from CORS_ORIGINS in the configuration.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_settings.cors_origins,
+    allow_origins=[
+        o.strip() for o in _settings.cors_origins.split(",") if o.strip()
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def firebase_auth_gate(request: Request, call_next):
+    # Prioritize readiness and CORS: /health must answer without a token, and an
+    # OPTIONS preflight (no Authorization header) must reach CORSMiddleware so
+    # the browser can decide to send the real request. Everything else is gated.
+    if request.url.path != "/health" and request.method != "OPTIONS":
+        try:
+            auth.authorize(request)
+        except auth.AuthError as exc:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": str(exc)},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 # A deployment sized for preprocessed zips cannot run Docling. Refuse
 # POST /manuals up front rather than accept an upload and mark it "error".

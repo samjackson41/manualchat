@@ -75,10 +75,10 @@ async function errorDetail(res: Response): Promise<string> {
 // --- Authorization --------------------------------------------------------
 
 // Every API call goes through `authFetch`, the single place where credentials
-// are attached. Access is gated by IAP (DECISIONS R12): the browser sends the
-// IAP session cookie via `credentials: "include"`. A token mode (an Identity
-// Platform ID token) is supported through `setAuthToken`, so a caller can hold
-// a minted token without an API key ever appearing in the bundle.
+// are attached. Access is gated by Firebase Auth (DECISIONS R12 alternative):
+// the browser holds a Google ID token (set via `setAuthToken` by AuthGate) and
+// sends it as a Bearer header. No API key ever appears in the bundle; cookies
+// are deliberately unused so the backend CORS reply needs no credentials flag.
 let authToken: string | null = null;
 let authErrorHandler: ((status: number) => void) | null = null;
 
@@ -92,18 +92,14 @@ export function setAuthErrorHandler(
   authErrorHandler = handler;
 }
 
-/** A `fetch` that always sends credentials and surfaces 401/403 to the UI. */
+/** A `fetch` that attaches the bearer token and surfaces 401/403 to the UI. */
 export async function authFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
   const headers = new Headers(init.headers);
   if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
-  const res = await fetch(input, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
+  const res = await fetch(input, { ...init, headers });
   if (res.status === 401 || res.status === 403) {
     authErrorHandler?.(res.status);
   }

@@ -1,9 +1,9 @@
 // Static checks for the authorization boundary, run without a browser.
 //
-// The backend is gated by IAP (DECISIONS R12): every API call and the PDF byte
-// cache must go through the single `authFetch` wrapper so credentials are
-// attached in exactly one place. We assert that here by inspecting the source,
-// because the repo has no frontend test runner.
+// The backend is gated by Firebase Auth (DECISIONS R12 alternative): every API
+// call and the PDF byte cache must go through the single `authFetch` wrapper so
+// the bearer token is attached in exactly one place. We assert that here by
+// inspecting the source, because the repo has no frontend test runner.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

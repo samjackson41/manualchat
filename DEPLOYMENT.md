@@ -25,22 +25,22 @@ and calls to the live API.
 The bucket policy grants project-level roles only. Staged import uploads live
 under `imports/`.
 
-The service is private (`--no-allow-unauthenticated`). An anonymous call gets
-403. A call with an identity token answers:
+The service runs `--allow-unauthenticated`, but `backend/auth.py` gates every
+API route (except `/health`) with a Firebase ID token whose verified email is
+in `AUTH_ALLOWED_EMAILS`. `/health` is open:
 
 ```bash
-TOKEN=$(gcloud auth print-identity-token)
-curl -H "Authorization: Bearer $TOKEN" \
-  https://manualchat-api-761625447878.us-east1.run.app/health
+curl https://manualchat-api-jox7caakiq-ue.a.run.app/health
 # {"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}
 ```
 
 Live environment variables: `STORAGE_BACKEND=gcs`, `GCS_BUCKET=manualchat-data`,
 `GOOGLE_CLOUD_PROJECT=manualchat-516620`, `QDRANT_URL` (set inline, not from the
-secret), and the secret references `OPENROUTER_API_KEY` and `QDRANT_API_KEY`.
-`CORS_ORIGINS` is not set, so the service keeps the `localhost` default from
-`backend/config.py`. The frontend origin cannot be added until a frontend host
-exists.
+secret), `AUTH_ENABLED=true`, `FIREBASE_PROJECT_ID=manualchat-516620`,
+`AUTH_ALLOWED_EMAILS` (owner's Google email), and `CORS_ORIGINS` (the
+`https://manualchat-516620.web.app` origin, since `backend/config.py` is a
+comma-separated string). Secret references: `OPENROUTER_API_KEY` and
+`QDRANT_API_KEY`.
 
 ### Loaded data
 
@@ -209,14 +209,47 @@ that. `backend/Dockerfile` needs BuildKit for its `RUN --mount=type=cache` line,
 so do not switch to a Cloud Build worker without checking that line first. That
 failure is unverified: no Cloud Build run exists to confirm it.
 
+## Access control (Firebase Auth, R12 alternative)
+
+IAP cannot protect Firebase Hosting (it is a GCP external load balancer
+feature), so R12 is implemented as Firebase Auth instead: Google **and**
+Email/Password sign-in mint a Firebase ID token, `frontend/lib/api.ts` sends it
+as a Bearer header, and `backend/auth.py` verifies it (`aud` =
+`FIREBASE_PROJECT_ID`) then checks the email against `AUTH_ALLOWED_EMAILS`. The
+gate is off unless `AUTH_ENABLED=true`.
+
+**Decision (chosen 2026-12-04, user sign-off).** The Cloud Run service runs
+`--allow-unauthenticated`, so Google's fronting IAM lets every request through
+and `backend/auth.py` is the sole gate. IAM `roles/run.invoker` is granted to
+`allUsers`. Verified on the live revision:
+
+| Caller | Token | `/models` |
+|---|---|---|
+| anonymous | — | 401 (app-layer gate) |
+| browser | Firebase ID token, non-allowlisted email | 401 `email is not allowed` |
+| browser | Firebase ID token, allowlisted email | 200 |
+| `gcloud` | identity token (Firebase JWT, not identity token) | 401 (gate rejects) |
+
+CORS is set to the frontend origin only (`CORS_ORIGINS=https://manualchat-516620.web.app`);
+a preflight from that origin gets 200 with the right `access-control-allow-*`
+headers, and any other origin is refused.
+
+## Frontend (deployed)
+
+The static export is published on Firebase Hosting.
+
+| Part | Value |
+|---|---|
+| Live URL | `https://manualchat-516620.web.app` |
+| Config | `frontend/firebase.json` (public `out`, cleanUrls, SPA rewrite, `X-Frame-Options: DENY`) |
+| Deploy | `frontend/deploy.sh [--channel CHANNEL]` (default `staging`) |
+| Env | `frontend/.env.example` (all values public-by-design; no secret in the bundle) |
+
 ## Not done
 
 | Item | State |
 |---|---|
-| Firebase | Not added to the project. `firebase projects:list` answers "No projects found"; `addFirebase` returns 403, so enabling the API did not attach the project. `frontend/firebase.json` and `frontend/.firebaserc` exist, but the project is not a Firebase project, so a hosting deploy has no target. One console step is required: Project settings, then Add Firebase to this project. Whether `firebase deploy` works after that is unverified. |
-| Frontend | Not deployed, and no hosting target exists. `frontend/out/` holds a build that nothing serves. |
-| R12 (IAP + email allowlist) | Not implemented. IAP on Cloud Run needs a serverless load balancer in front of the service. The `compute` API is not enabled on the project. |
-| Browser auth | `frontend/lib/api.ts` can attach a Bearer token through `setAuthToken`, but nothing calls it: no sign-in flow exists, so the browser app cannot call the private API. The app is not end-to-end usable in a browser. |
+| Milestone 3 | Online ingest job on Cloud Run (not started). |
 
 ## Tests
 

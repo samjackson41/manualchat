@@ -36,8 +36,10 @@ ENV HF_HUB_OFFLINE=1 \
 COPY . ./backend
 
 # The service is stateless — it reads and writes GCS and Qdrant Cloud, never
-# local disk — so it runs as a non-root user.
-RUN useradd --create-home appuser && chmod -R a+rX /app/hf-cache
+# local disk — so it runs as a non-root user. Source must be world-readable
+# because a checked-out file can be mode 600 (e.g. a newly `git add`ed file),
+# which would make `import backend...` fail for the non-root user.
+RUN useradd --create-home appuser && chmod -R a+rX /app/hf-cache /app/backend
 USER appuser
 
 EXPOSE 8080
