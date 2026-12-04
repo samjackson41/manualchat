@@ -144,11 +144,6 @@
 
 ## What is left
 
-- Frontend deploy. Firebase is not added to the project, so no hosting target
-  exists. R12 (IAP and an email allowlist) is not built. `frontend/lib/api.ts`
-  can attach a Bearer token through `setAuthToken`, but no sign-in flow calls
-  it, so the API is not reachable from a browser. Ingest stays local. See
-  `DEPLOYMENT.md`.
 - The RAG pipeline: expand the 16-question eval set and tune the LLM judge.
   The ingest stage (Task 1), chunking and indexing (Task 3), retrieval behind
   the tools (Task 4), and the automated eval (Task 7) are complete.
@@ -185,15 +180,14 @@
 - Tooltips on the edit, theme, and upload buttons.
 - A collapsible threads sidebar.
 - After a vehicle is added, open the upload dialog for that vehicle.
+- A small account profile in the bottom-left of the sidebar: shows which Google
+  account is signed in, and lets the user sign out / sign in again.
 
 ## Known problems
 
 - DeepSeek `-latest` slugs need the `~` prefix, or OpenRouter returns 400.
   This is recorded in the `README.md` "Deviations" section and in
   `DECISIONS.md`.
-- The frontend cannot reach the deployed API. It is not deployed, and
-  `frontend/lib/api.ts` has `setAuthToken`, but no sign-in flow calls it. See
-  `DEPLOYMENT.md`.
 
 ## Decisions
 
