@@ -6,7 +6,8 @@
     "dev": "next dev -H 0.0.0.0",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "start": "next start"
+    "start": "next start",
+    "test:static": "node tests/auth-fetch.test.mjs"
   },
   "dependencies": {
     "@assistant-ui/core": "^0.3.28",
@@ -15,6 +16,7 @@
     "@base-ui/react": "^1.9.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.4.0",
+    "firebase": "^11.10.0",
     "lucide-react": "^1.57.0",
     "next": "14.2.35",
     "react": "^18.3.1",

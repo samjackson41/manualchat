@@ -206,6 +206,31 @@ def storage_health() -> bool:
     return True
 
 
+# --- Staged zip uploads (large imports bypass Cloud Run's 32 MiB limit) ----
+
+
+def staged_url(object_name: str, size: int | None = None) -> str:
+    """A resumable-upload session URL for a zip the client will then import.
+
+    Only the GCS backend supports this; a local deployment has no size limit.
+    ``size`` is the declared upper bound on the upload, enforced by GCS itself
+    (DEPLOYMENT M2: an unsigned write URL must carry a cap).
+    """
+    settings = get_settings()
+    if settings.storage_backend != "gcs":
+        raise RuntimeError("staged uploads need STORAGE_BACKEND=gcs")
+    blob = _gcs().bucket(settings.gcs_bucket).blob(object_name)
+    return blob.create_resumable_upload_session(size=size)
+
+
+def read_staged_bytes(object_name: str) -> bytes:
+    return _gcs().bucket(get_settings().gcs_bucket).blob(object_name).download_as_bytes()
+
+
+def delete_staged(object_name: str) -> None:
+    _gcs().bucket(get_settings().gcs_bucket).blob(object_name).delete()
+
+
 # --- Byte-level manual accessors (the serving read/write surface) ----------
 
 

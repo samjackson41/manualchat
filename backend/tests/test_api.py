@@ -286,6 +286,22 @@ def test_get_unknown_manual_returns_404(manuals_dir):
     assert resp.status_code == 404
 
 
+def test_upload_refuses_when_ingest_is_unavailable(manuals_dir, monkeypatch):
+    """The slim serving image omits Docling, so POST /manuals must refuse cleanly."""
+    import backend.api.main as main_mod
+
+    monkeypatch.setattr(main_mod, "_INGEST_AVAILABLE", False)
+    client = TestClient(app)
+    resp = client.post(
+        "/manuals",
+        files=_pdf(),
+        data={"vehicle_id": "v1", "display_name": "Rhino 700"},
+    )
+    assert resp.status_code == 503
+    assert "pre-processed manuals only" in resp.json()["detail"]
+    assert client.get("/manuals").json() == []
+
+
 def test_upload_rejects_non_pdf(manuals_dir):
     client = TestClient(app)
     resp = client.post(

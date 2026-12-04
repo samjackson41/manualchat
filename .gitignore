@@ -28,6 +28,11 @@ qdrant/
 # `graphify update .`; like the stores above, it is not source.
 graphify-out/
 
+# Each change runs in its own worktree under .claude/worktrees/ (CONTRIBUTING.md).
+.claude/worktrees/
+# Local tool state, not source.
+.claude/
+
 Makefile.local
 
 # Spike experiments (moved to ../spikes)

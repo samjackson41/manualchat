@@ -1,134 +1,270 @@
 # Deployment
 
-ManualChat runs two ways. Development runs on one machine. Deployment mirrors
-the aie-cohort-202609 project. A stateless Cloud Run service runs the backend.
-GCS holds the manual and vehicle files. Qdrant Cloud holds the chunk index.
-Secret Manager holds the keys.
+ManualChat runs two ways. Development runs on one machine (see `README.md`).
+Deployment runs a stateless Cloud Run service, with GCS for files, Qdrant Cloud
+for the chunk index, and Secret Manager for the keys.
+`DEPLOY_RUNBOOK_GCP.md` holds the copy-paste commands.
 
-Milestones 1 (cloud-ready serving) and 2 (zip import) are implemented. Milestone
-3 (the online ingest job) is deferred. The runbook below deploys the finished
-shape.
+## What is deployed
+
+Checked on 2026-12-03 with `gcloud run services describe`, `gcloud storage`
+and calls to the live API.
+
+| Part | Value |
+|---|---|
+| Project | `manualchat-516620` (number `761625447878`) |
+| Compute | Cloud Run `manualchat-api`, region `us-east1` |
+| Live revision | `manualchat-api-00004-bmg` |
+| URL | `https://manualchat-api-761625447878.us-east1.run.app` |
+| Image | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:v2` |
+| Files | `gs://manualchat-data`, `US-EAST1`, uniform bucket-level access on, public access prevention enforced |
+| Search | Qdrant Cloud `us-east4`, cluster `<cluster-id>`, v1.20.3, free tier, at `<QDRANT_URL>` |
+| Secrets | `openrouter-api-key`, `qdrant-api-key`, `qdrant-url` |
+| Deploy account | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+
+The bucket policy grants project-level roles only. Staged import uploads live
+under `imports/`.
+
+The service runs `--allow-unauthenticated`, but `backend/auth.py` gates every
+API route (except `/health`) with a Firebase ID token whose verified email is
+in `AUTH_ALLOWED_EMAILS`. `/health` is open:
+
+```bash
+curl https://manualchat-api-jox7caakiq-ue.a.run.app/health
+# {"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}
+```
+
+Live environment variables: `STORAGE_BACKEND=gcs`, `GCS_BUCKET=manualchat-data`,
+`GOOGLE_CLOUD_PROJECT=manualchat-516620`, `QDRANT_URL` (set inline, not from the
+secret), `AUTH_ENABLED=true`, `FIREBASE_PROJECT_ID=manualchat-516620`,
+`AUTH_ALLOWED_EMAILS` (owner's Google email), and `CORS_ORIGINS` (the
+`https://manualchat-516620.web.app` origin, since `backend/config.py` is a
+comma-separated string). Secret references: `OPENROUTER_API_KEY` and
+`QDRANT_API_KEY`.
+
+### Loaded data
+
+`GET /manuals` lists four manuals, all `ready`:
+
+| Manual | Pages | Chunks | Vehicle |
+|---|---|---|---|
+| `Manual` | 56 | 121 | `de0e65e9…` (Demo) |
+| `Johnson Owners Manual` | 56 | 121 | `adc9d910…` (Johnson Outboard) |
+| `Operator Guide (90-175 hp)` | 56 | 121 | `adc9d910…` |
+| `Service Manual (2002-2003)` | 375 | 1789 | `adc9d910…` |
+
+`POST /chat` with `{"query": "What is the spark plug gap?", "vehicle_id":
+"adc9d910-822c-41a7-96da-2399dac11b0e"}` returned this on 2026-12-03:
+
+```json
+{"reply":"The spark plug gap is 0.030 in. (0.8 mm) for Champion QL78YC plugs
+[Page 31] (manual 46c1ff12-4432-490a-92d4-3ba882a1b891).",
+ "model":"~deepseek/deepseek-flash-latest"}
+```
+
+Two runs gave different wording. The gap value, the page, and the manual id were
+the same in both. A check on this question should assert "0.030 in." and
+"Page 31", not the full sentence.
+
+The Qdrant collection `manualchat_chunks` holds 2152 points, dimension 768, and
+keyword payload indexes on `manual_id` and `vehicle_id`.
 
 ## Architecture
 
 | Part | Service | Purpose |
 |---|---|---|
-| Compute | Cloud Run | Runs the backend API. Serverless, scales to zero. |
-| Files | GCS | Holds `source.pdf`, page text, tables, and the records. |
-| Search index | Qdrant Cloud | Holds the embedded chunks, in `us-east-1`. |
-| Secrets | Secret Manager | Holds the OpenRouter and Qdrant keys. |
-| Frontend | Firebase Hosting | Serves the static Next.js build over HTTPS. |
+| Compute | Cloud Run (`us-east1`) | Runs the backend API. |
+| Files | GCS (`us-east1`) | Holds the PDF, page text, tables, and records. |
+| Search index | Qdrant Cloud (`us-east4`) | Holds the embedded chunks. |
+| Secrets | Secret Manager | Holds the OpenRouter key, the Qdrant key, and the Qdrant URL. |
+| Frontend | None | The static build is not published. |
 
-Cloud Run is Google's serverless container service. GCS is Google Cloud
-Storage, the object store. Qdrant Cloud is the hosted vector database.
-Secret Manager is the Google Cloud key store.
-
-The Cloud Run service is stateless. No manual, vehicle, or index lives in the
-container. The `/health` endpoint checks the connection to GCS and to Qdrant,
-the way the aie-cohort `/health` endpoint checks its services.
+The service is stateless. No manual, vehicle, or index lives in the container.
+`/health` checks GCS and Qdrant.
 
 Ingest is the expensive step. It converts a PDF with Docling and embeds the
-chunks. The deployed service omits Docling and torchvision, so it cannot run
-ingest. A user ingests on a machine, then imports the result as a zip. A later
-milestone moves ingest to a Cloud Run Job.
+chunks. The serving image leaves out Docling and torchvision, so it cannot
+ingest. A user ingests on a machine, then imports the zip.
 
-## Milestone 1: cloud-ready serving
+## Payload indexes (required on Qdrant Cloud)
 
-Change the backend to read files from a storage backend, not the local disk.
-Add the slim serving image. Make the CORS list a configuration value.
+`backend/retrieval.py` `_ensure_collection` creates keyword payload indexes on
+`vehicle_id` and `manual_id` on every import and every index run: `upsert_vectors`
+calls it each time. There is no startup hook, so the service starting is not
+enough to create them.
 
-| File | Change |
-|---|---|
-| `backend/pyproject.toml` | Move `docling` and `torchvision` into the `ingest` dependency group. Add `google-cloud-storage`. Keep `torch` and `sentence-transformers` for query embedding. Regenerate `uv.lock`. |
-| `backend/config.py` | Add `storage_backend` (`local` or `gcs`), `gcs_bucket`, and `cors_origins`. |
-| `backend/storage.py` | Add a `StorageBackend` protocol. A local backend keeps the path code. A GCS backend uses object keys such as `manuals/{id}/source.pdf`. Keep the public function names. |
-| `backend/slicer.py` | Read `source.pdf` from the storage backend. PyMuPDF opens a byte stream. |
-| `backend/thumbnails.py` | Read `source.pdf` from the storage backend. |
-| `backend/tools.py` | Read `tables.json` and `page_text/` from the storage backend. |
-| `backend/retrieval.py` | Add `qdrant_health` for the `/health` check. Indexing stays local. |
-| `backend/ingest.py` | Ingest stays local: it needs Docling and a real file path. |
-| `backend/api/main.py` | Build the CORS list from `cors_origins`. Extend `/health` to check GCS and Qdrant. |
-| `backend/Dockerfile` | New slim serving image. Multi-stage, non-root, uvicorn on `$PORT`. |
-| `backend/Dockerfile.dev` | The current image, renamed. Docker Compose uses it for development. |
-| `docker-compose.yml` | Point the backend at `Dockerfile.dev`. |
+A query always filters on `vehicle_id` and adds `manual_id` when the chat is
+scoped to one manual. A delete and a re-index filter on `manual_id`. Qdrant
+Cloud refuses a filter on an unindexed key. Self-hosted Qdrant does not. The bug
+is therefore invisible in local development, and on the cloud it made every
+import fail with an opaque 500. `create_payload_index` is a no-op when the index
+exists, so the call also repairs a collection made before the indexes were added.
 
-## Milestone 2: zip import
+Both facts were checked against the live cluster on 2026-12-03. A filter on an
+unindexed key fails, and the same filter on `vehicle_id` succeeds:
 
-Add an export step and an import endpoint. The export step packages a processed
-manual. The import endpoint checks the zip and loads it without re-embedding.
+```
+POST /collections/manualchat_chunks/points/scroll  key=section_name
+{"status":{"error":"Bad request: Index required but not found for
+ \"section_name\" of one of the following types: [keyword]..."}}
+POST /collections/manualchat_chunks/points/scroll  key=vehicle_id
+{"result":{"points":[{"id":"0007f7e2-..."}]},"status":"ok"}
+```
 
-| File | Change |
-|---|---|
-| `backend/export.py` | New. `python -m backend.export <id>` writes the zip. The zip holds `manual.json`, `ingest.json`, `source.pdf`, `page_text/`, `tables.json`, `chunks.json`, `vectors.npz`, and `manifest.json`. |
-| `backend/retrieval.py` | Add `upsert_vectors`. It stores the uploaded vectors without embedding. |
-| `backend/api/main.py` | Add `POST /manuals/import`. The endpoint checks the manifest, then stores the files and upserts the vectors. |
-| `backend/schemas.py` | Add the manifest model. |
-| `backend/tests/` | A round-trip test with the local backend. A rejection test for a bad zip. |
+Two `PUT /collections/manualchat_chunks/index` calls with the same body both
+returned `200`, which confirms the call is idempotent. The live collection
+confirms the indexes: `payload_schema ['manual_id', 'vehicle_id']` from
+`GET /collections/manualchat_chunks`.
 
-The manifest records a SHA-256 for each file, the page count, the chunk count,
-and the vector dimension. The server refuses a zip whose vectors do not match
-the chunks, whose dimension is not 768, or whose PDF does not open.
+## Milestone 1: cloud-ready serving (done)
 
-## Milestone 3: online ingest job
-
-Move ingest to a Cloud Run Job. The job runs the local pipeline and writes the
-same zip to GCS. The serving service then loads the zip. This milestone is
-optional and deferred.
+The backend reads files from a storage backend, not the local disk. A slim
+serving image serves. The CORS list is a configuration value.
 
 | File | Change |
 |---|---|
-| `backend/Dockerfile.ingest` | New. The full dependency set, with an ingest entrypoint. |
-| Cloud Run Job | Runs the job on demand or on a schedule. |
+| `backend/pyproject.toml` | `docling` and `torchvision` sit in the `ingest` group. `google-cloud-storage` added. `torch` and `sentence-transformers` stay for query embedding. |
+| `backend/config.py` | `storage_backend`, `gcs_bucket`, and `cors_origins`. |
+| `backend/storage.py` | A `StorageBackend` protocol. Local disk and GCS backends behind the same function names. Object keys such as `manuals/{id}/source.pdf`. |
+| `backend/slicer.py`, `thumbnails.py`, `tools.py` | Read `source.pdf`, page text, and tables from the storage backend. |
+| `backend/retrieval.py` | `qdrant_health` for `/health`. `_ensure_collection` adds the payload indexes. |
+| `backend/api/main.py` | CORS list from `cors_origins`. `/health` checks GCS and Qdrant. |
+| `backend/Dockerfile` | Slim serving image. Multi-stage, non-root, uvicorn on `$PORT`. |
+| `backend/Dockerfile.dev` | The full image, with ingest and hot reload. Docker Compose uses it. |
 
-## Runbook
+## Milestone 2: zip import (done)
 
-Follow these steps in order. Steps 1 to 3 are one-time setup. Step 4 and later
-deploy the services.
+An export step packages a processed manual. Two import routes load it without
+re-embedding.
 
-1. Sign in to Google Cloud. Pick or create the project. Attach the free-trial
-   billing account.
-2. Enable the APIs: `run`, `cloudbuild`, `artifactregistry`, `secretmanager`,
-   `storage`, and `iamcredentials`.
-3. Create a deploy service account. Grant it `Cloud Run Admin`, `Storage Admin`,
-   `Secret Manager Secret Accessor`, `Artifact Registry Writer`, and
-   `Cloud Build Editor`.
-4. Create the GCS bucket `manualchat-data`. Keep it private. The service account
-   alone holds access.
-5. Create a Qdrant Cloud cluster in `us-east-1` on the free tier. Record the URL
-   and the API key. Self-hosting on a GCE VM is the fallback if the free tier
-   caps out.
-6. In Secret Manager, create `openrouter-api-key` and `qdrant-api-key`.
-7. From `manualchat/`, run:
+| File | Change |
+|---|---|
+| `backend/export.py` | `python -m backend.export <manual_id> [out.zip]` writes the zip. The zip holds `manual.json`, `ingest.json`, `source.pdf`, `page_text/`, `tables.json`, `chunks.json`, `vectors.npz`, and `manifest.json`. |
+| `backend/rebuild_from_qdrant.py` | New. `python -m backend.rebuild_from_qdrant <manual_id>` rebuilds `chunks.json` and `vectors.npz` from the local Qdrant store, with no re-embedding. Point ids are deterministic (`uuid5(NAMESPACE_URL, f"{manual_id}:chunk:{i}")`), which makes the rebuild possible. Use it to produce a zip for a manual that predates M2. |
+| `backend/retrieval.py` | `upsert_vectors` stores the uploaded vectors. |
+| `backend/api/main.py` | `POST /manuals/import` takes `file` or `gcs_path`, exactly one. `POST /manuals/import/staged-url?name=<file.zip>` starts a resumable GCS upload and returns `{"url", "gcs_path"}`. |
+| `backend/schemas.py` | `ImportManifest`: `manual_id`, `page_count`, `chunk_count`, `vector_dim`, `embed_model`, `files`. |
+| `backend/tests/test_import_export.py` | Round-trip, rejection, staged round-trip, exactly-one-source, staging-prefix, staged-url-without-GCS. |
 
-   ```bash
-   gcloud run deploy manualchat-api \
-     --source backend \
-     --region us-east1 \
-     --memory 1Gi \
-     --timeout 300 \
-     --service-account <deploy-sa> \
-     --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest" \
-     --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,QDRANT_URL=<url>,CORS_ORIGINS=<frontend-origin>"
-   ```
+### The manifest
 
-8. Make sure that `GET /health` returns `{"status":"ok"}` and that it reports
-   the GCS and Qdrant checks as healthy.
-9. Build the frontend with `NEXT_PUBLIC_BACKEND_URL` set to the Cloud Run URL.
-   Publish the static output to Firebase Hosting.
-10. Restrict access with Identity-Aware Proxy and an email allowlist. The app
-    must not be open to the public, so gate both the API and the frontend
-    origin. Set an OpenRouter spending cap.
-11. To load a manual, run `python -m backend.export <id>` on the machine that
-    ingested it, then upload the zip through `POST /manuals/import` with the
-    target vehicle's `vehicle_id` (the vehicle must already exist on the
-    serving side).
+`ImportManifest` holds a SHA-256 per stored file, `page_count`, `chunk_count`,
+`vector_dim`, one `embed_model` string, and `files`. The import refuses a zip
+when the model name differs, `vector_dim` is not 768, the chunk count does not
+match the vectors, a file hash differs, or `source.pdf` does not open. The page
+count is recorded, not checked. There is no revision field, so the check is a
+name match, not a revision pin (R13).
+
+### Staged uploads
+
+Cloud Run rejects a request body over 32 MiB. The 375-page scanned manual
+exports at about 67 MB. Its `source.pdf` alone is 62,788,551 bytes, so `file=`
+cannot carry it.
+
+```bash
+gcloud storage ls -l gs://manualchat-data/manuals/46c1ff12-4432-490a-92d4-3ba882a1b891/source.pdf
+# 62788551  ...  source.pdf
+```
+
+1. `POST /manuals/import/staged-url?name=<file.zip>` returns `{"url",
+   "gcs_path"}`. `url` is a GCS resumable-upload session; `gcs_path` starts with
+   `imports/`.
+2. The client PUTs the zip bytes to `url`.
+3. `POST /manuals/import` with `gcs_path` and `vehicle_id`.
+
+`gcs_path` is refused unless it starts with `imports/`, so it cannot read other
+bucket objects. The staged object is deleted only after a successful import.
+The steps are in `DEPLOY_RUNBOOK_GCP.md`.
+
+## Milestone 3: online ingest job (not started)
+
+Move ingest to a Cloud Run Job that writes the same zip to GCS. The serving
+service then imports it. No job exists. A `backend/Dockerfile.ingest` and a
+Cloud Run Job are the work.
+
+## One-time setup (already done)
+
+`DEPLOY_RUNBOOK_GCP.md` holds the commands. The project has `run`, `cloudbuild`,
+`artifactregistry`, `secretmanager`, `storage`, and `iamcredentials` enabled.
+
+```bash
+gcloud projects get-iam-policy manualchat-516620 \
+  --flatten="bindings[].members" \
+  --filter="bindings.members:manualchat-deploy@" \
+  --format="value(bindings.role)"
+# roles/artifactregistry.writer
+# roles/cloudbuild.builds.editor
+# roles/run.admin
+# roles/secretmanager.secretAccessor
+# roles/storage.admin
+```
+
+The bucket has uniform bucket-level access on, public access prevention
+enforced, and project-level IAM only. Versioning is off. The three secrets hold
+the OpenRouter key, the Qdrant key, and the Qdrant endpoint.
+
+The image is built and pushed from the local machine.
+`gcloud builds list --project manualchat-516620` returns no build, which matches
+that. `backend/Dockerfile` needs BuildKit for its `RUN --mount=type=cache` line,
+so do not switch to a Cloud Build worker without checking that line first. That
+failure is unverified: no Cloud Build run exists to confirm it.
+
+## Access control (Firebase Auth, R12 alternative)
+
+IAP cannot protect Firebase Hosting (it is a GCP external load balancer
+feature), so R12 is implemented as Firebase Auth instead: Google **and**
+Email/Password sign-in mint a Firebase ID token, `frontend/lib/api.ts` sends it
+as a Bearer header, and `backend/auth.py` verifies it (`aud` =
+`FIREBASE_PROJECT_ID`) then checks the email against `AUTH_ALLOWED_EMAILS`. The
+gate is off unless `AUTH_ENABLED=true`.
+
+**Decision (chosen 2026-12-04, user sign-off).** The Cloud Run service runs
+`--allow-unauthenticated`, so Google's fronting IAM lets every request through
+and `backend/auth.py` is the sole gate. IAM `roles/run.invoker` is granted to
+`allUsers`. Verified on the live revision:
+
+| Caller | Token | `/models` |
+|---|---|---|
+| anonymous | — | 401 (app-layer gate) |
+| browser | Firebase ID token, non-allowlisted email | 401 `email is not allowed` |
+| browser | Firebase ID token, allowlisted email | 200 |
+| `gcloud` | identity token (Firebase JWT, not identity token) | 401 (gate rejects) |
+
+CORS is set to the frontend origin only (`CORS_ORIGINS=https://manualchat-516620.web.app`);
+a preflight from that origin gets 200 with the right `access-control-allow-*`
+headers, and any other origin is refused.
+
+## Frontend (deployed)
+
+The static export is published on Firebase Hosting.
+
+| Part | Value |
+|---|---|
+| Live URL | `https://manualchat-516620.web.app` |
+| Config | `frontend/firebase.json` (public `out`, cleanUrls, SPA rewrite, `X-Frame-Options: DENY`) |
+| Deploy | `frontend/deploy.sh [--channel CHANNEL]` (default `staging`) |
+| Env | `frontend/.env.example` (all values public-by-design; no secret in the bundle) |
+
+## Not done
+
+| Item | State |
+|---|---|
+| Milestone 3 | Online ingest job on Cloud Run (not started). |
+
+## Tests
+
+The suite runs inside the dev image, because the ingest tests import Docling.
+Run from `backend/`: the image also bakes a copy of `pyproject.toml` at `/app`,
+and that copy is older than the `ingest` group.
+
+```bash
+docker compose run --rm backend sh -c \
+  'cd backend && uv sync --frozen --group ingest --group dev && uv run --no-sync pytest -q'
+# 145 passed, 1 deselected
+```
 
 ## Ratified deployment decisions
 
-- Qdrant: the Qdrant Cloud free tier in `us-east-1`. Self-host on a GCE VM only
-  if the tier caps out.
-- Access: Identity-Aware Proxy with an email allowlist, on both the API and the
-  frontend origin. There is no shared API key in the bundle.
-- Embedding model: the export machine and the service pin the same
-  `RETRIEVAL_EMBED_MODEL`. The manifest records the model and the vector
-  dimension, and the import refuses a mismatch.
+`DECISIONS.md` holds the rows. R1 gives the regions, R11 the Qdrant tier, R12
+the access model, R13 the embedding check, R14 the payload indexes, and R15 the
+staged upload.

@@ -4,6 +4,9 @@
 const BACKEND_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
 
+// Cloud Run's request-body cap; a larger zip goes through the staged upload.
+export const STAGED_UPLOAD_THRESHOLD = 32 * 1024 * 1024;
+
 export type ModelOption = { id: string; label: string };
 
 export type Vehicle = {
@@ -37,6 +40,13 @@ export type IngestProgress = {
   total: number;
 };
 
+// A resumable upload session for a zip too large to POST.
+export type StagedUpload = {
+  url: string;
+  gcs_path: string;
+  expires_at: number;
+};
+
 // One `data:` event from `POST /chat/stream` (see backend/api/main.py).
 export type ChatStreamEvent =
   | { type: "token"; content: string }
@@ -62,23 +72,59 @@ async function errorDetail(res: Response): Promise<string> {
     : `Request failed (${res.status})`;
 }
 
+// --- Authorization --------------------------------------------------------
+
+// Every API call goes through `authFetch`, the single place where credentials
+// are attached. Access is gated by Firebase Auth (DECISIONS R12 alternative):
+// the browser holds a Google ID token (set via `setAuthToken` by AuthGate) and
+// sends it as a Bearer header. No API key ever appears in the bundle; cookies
+// are deliberately unused so the backend CORS reply needs no credentials flag.
+let authToken: string | null = null;
+let authErrorHandler: ((status: number) => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function setAuthErrorHandler(
+  handler: ((status: number) => void) | null,
+): void {
+  authErrorHandler = handler;
+}
+
+/** A `fetch` that attaches the bearer token and surfaces 401/403 to the UI. */
+export async function authFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+  const res = await fetch(input, { ...init, headers });
+  if (res.status === 401 || res.status === 403) {
+    authErrorHandler?.(res.status);
+  }
+  return res;
+}
+
+// --- Vehicles --------------------------------------------------------------
+
 export async function getModels(): Promise<{
   default: string;
   options: ModelOption[];
 }> {
-  const res = await fetch(`${BACKEND_URL}/models`);
+  const res = await authFetch(`${BACKEND_URL}/models`);
   if (!res.ok) throw new Error(await errorDetail(res));
   return res.json();
 }
 
 export async function getVehicles(): Promise<Vehicle[]> {
-  const res = await fetch(`${BACKEND_URL}/vehicles`);
+  const res = await authFetch(`${BACKEND_URL}/vehicles`);
   if (!res.ok) throw new Error(await errorDetail(res));
   return res.json();
 }
 
 export async function createVehicle(display_name: string): Promise<Vehicle> {
-  const res = await fetch(`${BACKEND_URL}/vehicles`, {
+  const res = await authFetch(`${BACKEND_URL}/vehicles`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ display_name }),
@@ -91,7 +137,7 @@ export async function renameVehicle(
   vehicle_id: string,
   display_name: string,
 ): Promise<Vehicle> {
-  const res = await fetch(`${BACKEND_URL}/vehicles/${vehicle_id}`, {
+  const res = await authFetch(`${BACKEND_URL}/vehicles/${vehicle_id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ display_name }),
@@ -101,20 +147,22 @@ export async function renameVehicle(
 }
 
 export async function deleteVehicle(vehicle_id: string): Promise<void> {
-  const res = await fetch(`${BACKEND_URL}/vehicles/${vehicle_id}`, {
+  const res = await authFetch(`${BACKEND_URL}/vehicles/${vehicle_id}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(await errorDetail(res));
 }
 
+// --- Manuals ---------------------------------------------------------------
+
 export async function listManuals(): Promise<Manual[]> {
-  const res = await fetch(`${BACKEND_URL}/manuals`);
+  const res = await authFetch(`${BACKEND_URL}/manuals`);
   if (!res.ok) throw new Error(await errorDetail(res));
   return res.json();
 }
 
 export async function getManual(manual_id: string): Promise<Manual> {
-  const res = await fetch(`${BACKEND_URL}/manuals/${manual_id}`);
+  const res = await authFetch(`${BACKEND_URL}/manuals/${manual_id}`);
   if (!res.ok) throw new Error(await errorDetail(res));
   return res.json();
 }
@@ -123,7 +171,7 @@ export async function setManualEnabled(
   manual_id: string,
   enabled: boolean,
 ): Promise<Manual> {
-  const res = await fetch(`${BACKEND_URL}/manuals/${manual_id}`, {
+  const res = await authFetch(`${BACKEND_URL}/manuals/${manual_id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
@@ -136,7 +184,7 @@ export async function renameManual(
   manual_id: string,
   display_name: string,
 ): Promise<Manual> {
-  const res = await fetch(`${BACKEND_URL}/manuals/${manual_id}`, {
+  const res = await authFetch(`${BACKEND_URL}/manuals/${manual_id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ display_name }),
@@ -146,7 +194,7 @@ export async function renameManual(
 }
 
 export async function deleteManual(manual_id: string): Promise<void> {
-  const res = await fetch(`${BACKEND_URL}/manuals/${manual_id}`, {
+  const res = await authFetch(`${BACKEND_URL}/manuals/${manual_id}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(await errorDetail(res));
@@ -176,7 +224,7 @@ export async function uploadManual(input: {
   form.append("file", input.file);
   form.append("vehicle_id", input.vehicleId);
   form.append("display_name", input.displayName);
-  const res = await fetch(`${BACKEND_URL}/manuals`, {
+  const res = await authFetch(`${BACKEND_URL}/manuals`, {
     method: "POST",
     body: form,
   });
@@ -184,13 +232,72 @@ export async function uploadManual(input: {
   return res.json();
 }
 
+// --- Zip import (DEPLOYMENT M2) -------------------------------------------
+
+export async function requestStagedUpload(
+  name: string,
+  size: number,
+): Promise<StagedUpload> {
+  const query = new URLSearchParams({ name, size: String(size) });
+  const res = await authFetch(
+    `${BACKEND_URL}/manuals/import/staged-url?${query}`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await errorDetail(res));
+  return res.json();
+}
+
+/** PUT bytes to a staged upload URL, reporting progress (fetch has none). */
+export function putStagedBytes(
+  url: string,
+  file: File,
+  onProgress?: (fraction: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", "application/zip");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(event.loaded / event.total);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("Upload failed"));
+    xhr.send(file);
+  });
+}
+
+/** Import a zip directly, or by `gcs_path` when it was staged first. */
+export async function importManualZip(input: {
+  vehicleId: string;
+  file?: File;
+  gcsPath?: string;
+}): Promise<Manual> {
+  const form = new FormData();
+  form.append("vehicle_id", input.vehicleId);
+  if (input.file) form.append("file", input.file);
+  if (input.gcsPath) form.append("gcs_path", input.gcsPath);
+  const res = await authFetch(`${BACKEND_URL}/manuals/import`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  return res.json();
+}
+
+// --- Chat ------------------------------------------------------------------
+
 // Stream one chat turn as SSE events from `POST /chat/stream`. Each `data:`
 // line is a JSON `ChatStreamEvent`; the generator yields them in order.
 export async function* chatStream(
   input: { query: string; model?: string; vehicleId?: string },
   signal?: AbortSignal,
 ): AsyncGenerator<ChatStreamEvent, void> {
-  const res = await fetch(`${BACKEND_URL}/chat/stream`, {
+  const res = await authFetch(`${BACKEND_URL}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

@@ -14,7 +14,11 @@ import { Input } from "@/components/ui/input";
 import { VehiclePicker } from "@/components/vehicle-picker";
 import {
   getManual,
+  importManualZip,
   listManuals,
+  putStagedBytes,
+  requestStagedUpload,
+  STAGED_UPLOAD_THRESHOLD,
   uploadManual,
   type Manual,
 } from "@/lib/api";
@@ -62,6 +66,7 @@ export function ManualUpload() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Manual | null>(null);
+  const [uploadFraction, setUploadFraction] = useState<number | null>(null);
   const [uploadedId, setUploadedId] = useState<string | null>(null);
   const [watched, setWatched] = useState<Manual | null>(null);
   const [manuals, setManuals] = useState<Manual[]>([]);
@@ -164,23 +169,26 @@ export function ManualUpload() {
     setBusy(false);
     setError(null);
     setDone(null);
+    setUploadFraction(null);
   }
+
+  const isZip = file?.name.toLowerCase().endsWith(".zip") ?? false;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (submittingRef.current) return;
     const trimmed = displayName.trim();
-    if (!vehicleId || !file || !trimmed) return;
+    if (!vehicleId || !file) return;
+    if (!isZip && !trimmed) return;
     submittingRef.current = true;
     setBusy(true);
     setError(null);
     setDone(null);
+    setUploadFraction(null);
     try {
-      const manual = await uploadManual({
-        file,
-        vehicleId,
-        displayName: trimmed,
-      });
+      const manual = isZip
+        ? await submitZipImport(file, vehicleId)
+        : await uploadManual({ file, vehicleId, displayName: trimmed });
       setManuals((previous) => [
         manual,
         ...previous.filter((item) => item.manual_id !== manual.manual_id),
@@ -193,6 +201,15 @@ export function ManualUpload() {
       submittingRef.current = false;
       setBusy(false);
     }
+  }
+
+  async function submitZipImport(file: File, vehicleId: string): Promise<Manual> {
+    if (file.size >= STAGED_UPLOAD_THRESHOLD) {
+      const staged = await requestStagedUpload(file.name, file.size);
+      await putStagedBytes(staged.url, file, setUploadFraction);
+      return importManualZip({ vehicleId, gcsPath: staged.gcs_path });
+    }
+    return importManualZip({ vehicleId, file });
   }
 
   return (
@@ -252,7 +269,7 @@ export function ManualUpload() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="application/pdf"
+                  accept="application/pdf,application/zip"
                   className="hidden"
                   onChange={(event) =>
                     setFile(event.target.files?.[0] ?? null)
@@ -277,6 +294,21 @@ export function ManualUpload() {
                   placeholder="Manual name, e.g. Factory Service Manual"
                 />
 
+                {isZip && (
+                  <p className="text-muted-foreground text-xs">
+                    This zip was exported from a processed manual. Uploading a
+                    zip import does not re-run ingestion.
+                  </p>
+                )}
+                {uploadFraction !== null && (
+                  <div className="flex items-center gap-2">
+                    <IngestBar fraction={uploadFraction} />
+                    <span className="text-muted-foreground shrink-0 text-xs">
+                      {Math.round(uploadFraction * 100)}%
+                    </span>
+                  </div>
+                )}
+
                 {error && <p className="text-destructive text-sm">{error}</p>}
                 {done && (
                   <p className="text-muted-foreground text-sm">
@@ -290,7 +322,9 @@ export function ManualUpload() {
             <DialogFooter>
               <Button
                 type="submit"
-                disabled={locked || !vehicleId || !file || !displayName.trim()}
+                disabled={
+                  locked || !vehicleId || !file || (!isZip && !displayName.trim())
+                }
               >
                 {busy ? "Uploading…" : watching ? "Processing…" : "Upload"}
               </Button>

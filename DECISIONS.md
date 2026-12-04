@@ -106,15 +106,17 @@ Last-checked: 2026-10-20
 
 | Item | Decision |
 |---|---|
-| R1 | The region is us-east-1, the closest one. GCP `us-east1` for Cloud Run and GCS. Qdrant Cloud runs in us-east-1. |
+| R1 | The regions are `us-east1` for GCP (Cloud Run and GCS) and `us-east4` for Qdrant Cloud. Redis stays on AWS `us-east-1` (R2). |
 | R2 | Redis stays on its existing AWS us-east-1 Essentials tier. The cross-cloud hop is accepted. Latency results in the eval reopen the question. |
-| R11 | Production Qdrant uses the Qdrant Cloud free tier in `us-east-1` (`QDRANT_URL`, `QDRANT_API_KEY`). Self-hosting on a GCE VM is the fallback if the tier caps out. |
-| R12 | Access is Identity-Aware Proxy with an email allowlist, on both the API and the frontend origin. The app is not public, and no shared API key ships in the frontend bundle. |
-| R13 | The export machine and the serving service pin the same `RETRIEVAL_EMBED_MODEL` revision. The export manifest records the model and revision, and the import refuses a mismatch, so stored and query vectors share one space. |
+| R11 | Production Qdrant uses the Qdrant Cloud free tier in `us-east4` (`QDRANT_URL`, `QDRANT_API_KEY`). Self-hosting on a GCE VM is the fallback if the tier caps out. |
+| R12 | Access is Firebase Auth (Google **and** Email/Password, both providers enabled) with an email allowlist in the backend, instead of IAP. IAP cannot cover Firebase Hosting. The browser holds a Firebase ID token; `backend/auth.py` verifies it (`aud` = the project id) and checks the email against `AUTH_ALLOWED_EMAILS`. No shared API key ships in the bundle. Gate is off unless `AUTH_ENABLED=true`. The Cloud Run service runs `--allow-unauthenticated` (`roles/run.invoker` on `allUsers`) so the app-layer gate is the sole control; verified live (anonymous/foreign-token → 401). |
+| R13 | The export machine and the serving service use the same `RETRIEVAL_EMBED_MODEL`. The export manifest records the model name and the vector dimension, and the import refuses a mismatch, so stored and query vectors share one space. Only the model name is checked. There is no revision field and no revision pinning. |
+| R14 | The collection carries keyword payload indexes on `vehicle_id` and `manual_id`, created by `_ensure_collection` on every import and index run (`upsert_vectors` calls it, `backend/retrieval.py`; there is no startup hook). Qdrant Cloud refuses a filter on an unindexed key and self-hosted Qdrant does not, so without the indexes every cloud import fails with a 500. |
+| R15 | A zip over 32 MiB reaches the service through GCS, not the request body. `POST /manuals/import/staged-url` starts a resumable upload under `imports/`, the client PUTs the zip, and `POST /manuals/import` takes `gcs_path`. `gcs_path` must start with `imports/`. The staged object is deleted after a successful import. |
 
 For prototyping, everything except OpenRouter runs on the development machine (16 GB of RAM).
 Qdrant, storage, and the models run locally.
-R1, R2, and R11 to R13 hold for a production deployment.
+R1, R2, and R11 to R15 hold for a production deployment.
 
 ## Upload idempotency
 
@@ -132,7 +134,7 @@ R1, R2, and R11 to R13 hold for a production deployment.
 |---|---|
 | M1 | A manual can be disabled. The record, the files, and the index stay in place. The retrieval search excludes the chunks of a disabled manual, and the manual can be re-enabled at any time. API: `PATCH /manuals/{manual_id}` with `{"enabled": true/false}`. |
 | M2 | Delete is permanent. `DELETE /manuals/{manual_id}` purges the chunks of the manual from Qdrant, then removes the record and its directory (PDF, page text, tables). There is no undo, so the UI asks for confirmation. The purge runs first. If the purge fails, the record stays in place and the deletion can be retried. |
-| M3 | Manuals cannot be renamed. A manual keeps the display name it was uploaded with. |
+| M3 | A manual can be renamed. `PATCH /manuals/{manual_id}` with `{"display_name": ...}` changes the display name and leaves the id, files, and index in place. |
 
 ## Spec ledger storage
 
@@ -163,7 +165,7 @@ The entries below fix the values that the design left open, and the values that 
 | R10 | Chunks embedded per call while indexing. Batching keeps peak memory low on a large manual, and it carries the upload dialog's indexing progress (U3). | `64` | `retrieval.embed_batch_size` |
 
 R3 keeps R1 for production.
-R1 names Qdrant Cloud in us-east-1.
+R1 names Qdrant Cloud in us-east4 and GCP in us-east1.
 The local service is a development choice, so an ingest run and a query need no network and no credentials.
 
 Source: https://qdrant.tech/documentation/ and
@@ -253,7 +255,7 @@ T4 keeps the default run offline: the eval calls OpenRouter and reads an indexed
 | ID | Decision |
 |---|---|
 | W1 | The development assistant is the built-in VS Code Copilot Chat with OpenRouter Maestro as the language-provider extension. Any OpenRouter model then appears in the chat model picker. The chat model in use is `deepseek/deepseek-v4-pro-0813` (DeepSeek V4 Pro 0813). The API key lives in VS Code SecretStorage, not in the repository. |
-| W2 | Agent customization lives in Copilot formats. The agent files sit in the workspace `.github/` folder one level above the repo: `copilot-instructions.md`, `instructions/*.instructions.md` with targeted `applyTo` scopes, and `skills/{simple-english,open-pr}/SKILL.md`. `AGENTS.md` stays tracked in the repo. `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` stay tracked in the repo too, because GitHub reads them from the repository. The workspace agent files are local only and are tracked by no repository. The `applyTo` globs are relative to the workspace root, so they read `**/backend/**` and `**/frontend/**`. GitHub Copilot code review reads `.github/copilot-instructions.md` only from the repository root, so it does not read the workspace-level file. |
+| W2 | Agent customization lives in Copilot formats, all inside the repository: `.github/copilot-instructions.md` and `.github/instructions/*.instructions.md` with targeted `applyTo` scopes. `AGENTS.md` stays tracked in the repo too, and so do `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md`, because GitHub reads them from the repository. Local tool state, such as worktrees and language-model settings, is not tracked. The `applyTo` globs are relative to the repo root, so they read `**/backend/**` and `**/frontend/**`. The only checkout outside this repo is the companion wiki, `../manualchat.wiki/`. |
 
 Source: https://code.visualstudio.com/docs/agent-customization/custom-instructions and
 https://marketplace.visualstudio.com/items?itemName=husamettinulutas.openrouter-maestro

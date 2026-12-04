@@ -13,9 +13,10 @@
   `processing`. When the conversion finishes, the manual is `ready`. While it
   works, the upload dialog shows a progress bar and a time estimate.
 
-- Retrieval: a ready manual is chunked and indexed into a local Qdrant
-  collection, which needs no server or credentials. A search reranks its results
-  and returns a score from 0 to 1.
+- Retrieval: a ready manual is chunked and indexed into Qdrant. Development
+  uses the embedded local store, which needs no server or credentials; the
+  deployed service uses Qdrant Cloud. A search reranks its results and returns
+  a score from 0 to 1.
 
 - Vehicle profiles: `GET/POST /vehicles` and `PATCH/DELETE /vehicles/{id}`
   create, rename, and delete vehicles. A chat can be scoped to one vehicle.
@@ -103,14 +104,11 @@
   `SPIKE_FINDINGS.md` stays tracked.
 
 - Dev coding assistant: VS Code Copilot Chat with OpenRouter models (the
-  OpenRouter Maestro extension, model `deepseek/deepseek-v4-pro-0813`). Repo
-  rules live in `AGENTS.md`. The other agent files live in the workspace
-  `.github/` folder one level above this repo: `copilot-instructions.md`,
-  `instructions/`, and `skills/` with the `simple-english` and `open-pr`
-  skills. The `open-pr` skill opens one PR per branch with the `gh` CLI. The
-  workspace agent files are local only.
+  OpenRouter Maestro extension, model `deepseek/deepseek-v4-pro-0813`). The
+  agent files live in this repo: `AGENTS.md`,
+  `.github/copilot-instructions.md`, and `.github/instructions/`.
   `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` stay
-  tracked in this repo.
+  tracked too.
 - Monitoring (MVP+1): LangSmith traces every OpenRouter model call
   (`backend/tracing.py`, wired into `backend/llm.py`). One `llm` run per call
   records the model slug, the token usage, the wall-clock latency, and any
@@ -118,82 +116,71 @@
   `LANGSMITH_API_KEY` are both set; a failed post is swallowed, so an
   unreachable LangSmith never breaks the chat (DECISIONS O1).
 
-- Deployment packaging (DEPLOYMENT M1+M2): `backend/storage.py` adds a
-  byte-level storage backend with local and GCS backends, so the serving
-  image reads manuals from GCS. `/health` checks storage and Qdrant. A slim
-  `backend/Dockerfile` serves on Cloud Run without Docling or torchvision;
-  the dev image is `backend/Dockerfile.dev`. `python -m backend.export <id>`
-  zips a processed manual and `POST /manuals/import` loads it without
-  re-embedding. Ingest and indexing stay local. See `DEPLOYMENT.md`.
+- Deployment (DEPLOYMENT M1 and M2): the backend runs on Cloud Run, revision
+  `manualchat-api-00004-bmg`, at
+  `https://manualchat-api-761625447878.us-east1.run.app`. Files are in GCS
+  `manualchat-data`; the chunk index is a Qdrant Cloud cluster in `us-east4`.
+  The service is private: an anonymous call gets 403, and a call with a
+  `gcloud` identity token answers. `/health` reports storage and Qdrant `ok`.
+
+- Both import routes work. `POST /manuals/import` takes a zip with `file=` up
+  to 32 MiB, or a `gcs_path` under `imports/` for a larger zip.
+  `POST /manuals/import/staged-url` returns the resumable upload URL and the
+  `imports/` object name. Four manuals are loaded and indexed, all `ready`:
+  three 56-page manuals (121 chunks each) and the 375-page service manual (1789
+  chunks). `POST /chat` returns a cited answer; the spark-plug-gap question
+  gives "0.030 in. (0.8 mm)" citing page 31.
+
+- Index hardening. `_ensure_collection` creates keyword payload indexes on
+  `vehicle_id` and `manual_id` on every import and index run (`upsert_vectors`
+  calls it). Qdrant Cloud refuses a filter on an unindexed key; self-hosted
+  Qdrant does not, so the bug was invisible locally and made every cloud import
+  fail with a 500 (DECISIONS R14).
+
+- `python -m backend.rebuild_from_qdrant <manual_id>` rebuilds `chunks.json`
+  and `vectors.npz` from the local Qdrant store with no re-embedding, so an
+  older manual can still make a zip.
 
 ## What is left
 
 - The RAG pipeline: expand the 16-question eval set and tune the LLM judge.
-  The phased work is complete: the ingest stage (Task 1), chunking and
-  indexing (Task 3), real retrieval behind the tools (Task 4), and the
-  automated eval (Task 7). The prototype runs against the 56-page `pl.pdf`.
-  The graph runs the supervisor, worker, and synthesize topology, and the
-  answer stays markdown text with `[Page N]` citations. The ratified values
-  are in `DECISIONS.md` (D9 to D13, R3 to R10, A1 to A3, E1 to E6,
-  T1 to T4).
-- The chunk-size and overlap sweep: the eval scores one chunk configuration.
-  A later run scores other sizes (DECISIONS D10) and overlaps (D11) and
-  compares them.
-- Future work (DECISIONS Deferred): the structured `AgentAnswer`, the
-  spec ledger, the scanned-manual OCR path, and the online ingest job
-  (DEPLOYMENT M3).
-- Figure and image grounding. The index stores page text only, so the agent
-  cannot see the manual's diagrams and images. Many manuals number their
-  figures and name them in the fix steps (for example "see figure E" or "see
-  figures 32454-32461"). The agent cannot yet point to the right figure in an
-  answer. The work is to let the agent recognize the manual's figures and cite
-  them in its responses.
-- Web search as an opt-in tool. A toggle lets the reader turn on a
-  `web_search` tool, default off. When the manual cannot answer a question,
-  the toggle opens a second avenue: the agent searches the web and cites the
-  source. Today the agent answers only from the manual, and a search tool
-  would need a way to carry web citations next to the existing
-  `[Page N] (manual <manual_id>)` citations.
-- A speculation mode. A second toggle lets the reader turn off the canned
-  "The manual does not contain information on [topic]." reply and allow the
-  agent to speculate from web results and reasoning instead. The canned text
-  is ground-truth-tied to the eval's out-of-scope rubric (DECISIONS A2, A3,
-  E5), so this mode must stay clearly off by default and mark its answer as
-  speculation, not manual fact.
+  The ingest stage (Task 1), chunking and indexing (Task 3), retrieval behind
+  the tools (Task 4), and the automated eval (Task 7) are complete.
+- The chunk-size and overlap sweep (DECISIONS D10, D11). The eval scores one
+  configuration today.
+- The online ingest job (DEPLOYMENT M3). Ingest stays local.
+- Deferred work (DECISIONS Deferred): the structured `AgentAnswer`, the spec
+  ledger, and the scanned-manual OCR path.
+- Answer features: a reference index at the end of each answer,
+  cross-reference links to other pages that mention the topic, a
+  simple-index mode with no written answer, and whole-manual keyword search.
+- Opt-in tools: `web_search` (default off) and a speculation mode. Both must
+  mark their answer as outside the manual.
+- Figure grounding. The index holds page text only, so the agent cannot cite
+  the manual's diagrams.
+- Parts-manual support, including online part-number search as part of the
+  web-search opt-in.
 - Memory: the summary field, the compaction node, and a checkpointer per
   `MEMORY_DESIGN.md`.
-- The scanned-manual OCR path. Deferred past MVP per DECISIONS S1.
-- CI linting, formatting, and tests. The current CI checks syntax, types, and
-  the build only.
+- CI lint and format checks. The workflow runs a syntax check, `pytest`, the
+  frontend type check, and the frontend build (`.github/workflows/ci.yml`).
+  It runs no linter and no formatter.
 
-### Manual viewer backlog
+### Viewer backlog
 
-Planned work for the Manual viewer pane. None of it is built.
-
-- Add a note that the page count follows the PDF page index, not the printed
-  page number on the sheet.
-- MVP+1: add a page-number offset. The reader shifts the page numbers to
-  repair an off-by-n error, so the numbers match the citations.
-- MVP+1: make the pane reactive, so it works on a phone.
-- Add in-manual search (find on page). The reader searches the whole manual
-  from the viewer instead of the browser search, which only finds text on the
-  pages already loaded.
+- Note that the page count is the PDF page index, not the printed number.
+- MVP+1: a page-number offset, and a pane that works on a phone.
+- In-manual search (find on page).
 
 ### Frontend backlog
 
-Planned frontend work. None of it is built.
-
-- Stream the progress of the agent in the chat. Show the RAG model weight
-  loading the way the terminal shows them, so the reader sees ingest progress
-  instead of a loading spinner. Tool calls are shown; this item remains for
-  the RAG model weight loading.
-- Let the reader rename a chat session in the frontend.
-- Add tooltips to the edit, theme, and manual upload buttons.
-- Make the threads sidebar collapsible with a small button that shows a
-  double right chevron icon to expand it.
-- Streamline onboarding: after the reader adds a vehicle, move them straight
-  to the upload-manual dialog for that vehicle. Today they add the vehicle,
-  then open the upload dialog and pick the vehicle again.
+- Stream the model-weight loading the way the terminal shows it.
+- Rename a chat session.
+- Tooltips on the edit, theme, and upload buttons.
+- A collapsible threads sidebar.
+- After a vehicle is added, open the upload dialog for that vehicle.
+- A small account profile in the bottom-left of the sidebar: shows which Google
+  account is signed in, and lets the user sign out / sign in again.
 
 ## Known problems
 

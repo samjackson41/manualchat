@@ -8,8 +8,8 @@ badge opens the manual at the cited page in a viewer beside the chat.
 The backend is FastAPI with a LangGraph graph. The frontend is Next.js 14 with
 assistant-ui and react-pdf. The models come from OpenRouter. Docling turns an
 uploaded PDF into page text and tables during ingest. A chunk is a piece of
-manual text sized in tokens. Qdrant stores the chunk index and runs in local
-mode, which means a directory on disk with no server.
+manual text sized in tokens. In development Qdrant runs in local mode, a
+directory on disk with no server; the deployed service uses Qdrant Cloud.
 
 ## Layout
 
@@ -57,14 +57,17 @@ manualchat/
   Makefile           # shared targets: backend, frontend, status, build, down
   README.md          # this file: run steps, API output, and the config tables
   AGENTS.md          # the rules for the coding agent
-  CONTRIBUTING.md    # branch, commit, and pull-request conventions
+  CONTRIBUTING.md    # branch, commit, pull-request, and worktree conventions
+  .github/           # Copilot rules and targeted instructions
+  graphify-out/      # the generated code and docs knowledge graph (git-ignored)
   project_proposal.md     # the capstone proposal
   project_brainstorming.md # the running idea and open-question notes
   SPECIFICATION.md   # the feature specification
   IMPLEMENTATION.md  # the phased implementation plan
   DECISIONS.md       # the ratified decision log
   PROGRESS.md        # what works, what is left, and known problems
-  DEPLOYMENT.md      # the Cloud Run and GCS deployment plan
+  DEPLOYMENT.md      # the Cloud Run and GCS deployment record
+  DEPLOY_RUNBOOK_GCP.md # the copy-paste deploy commands
   MOBILE_ONDEVICE.md # the mobile port and on-device model exploration
   MEMORY_DESIGN.md   # the memory design for later phases
   SCANNED_OCR_RUNBOOK.md # the OCR recipe for scanned manuals (MVP+1, S1)
@@ -121,12 +124,15 @@ curl http://localhost:8000/models
 
 ## Secrets
 
-`OPENROUTER_API_KEY` and `LANGSMITH_API_KEY` are the only secrets.
+`OPENROUTER_API_KEY` and `LANGSMITH_API_KEY` are the secrets in development.
 `docker-compose.yml` passes them through from the host shell. They never enter
 the repository. `LANGSMITH_API_KEY` is optional: it turns on LangSmith tracing
 only while `LANGSMITH_TRACING` is also set (see Configuration). If
 `OPENROUTER_API_KEY` is missing, `POST /chat` fails fast with a clear error,
 while `/health` and `/models` still respond.
+
+The deployed service reads the Qdrant key from Secret Manager. `DEPLOYMENT.md`
+lists the live state.
 
 Never print a key, and never commit one.
 
@@ -158,7 +164,10 @@ OpenRouter request entirely.
 | AGENT_MAX_HOPS | `4` | DECISIONS A1. The supervisor forces synthesis after this many worker hops. |
 | AGENT_MAX_TOOL_STEPS | `4` | DECISIONS A1. The cap on the worker's tool loop. |
 | AGENT_SYSTEM_PROMPT | the grounding prompt in `backend/config.py` | DECISIONS A3. The grounding rules for the agent. |
-| CORS_ORIGINS | `http://localhost:3000,http://127.0.0.1:3000` | The browser origins allowed to call the API, comma-separated. `backend/api/main.py` passes the list to `CORSMiddleware`. A deployment sets the frontend origin here. |
+| CORS_ORIGINS | `http://localhost:3000,http://127.0.0.1:3000` | The browser origins allowed to call the API, comma-separated. `backend/api/main.py` passes the list to `CORSMiddleware`. The deployed service does not set it, so it keeps this localhost default until a frontend host exists. |
+| STORAGE_BACKEND | `local` | `local` reads the host disk. `gcs` reads and writes GCS. The deployed service sets `gcs`. |
+| GCS_BUCKET | _(empty)_ | The bucket for the `gcs` backend. The deployed service sets `manualchat-data`. |
+| GOOGLE_CLOUD_PROJECT | _(empty)_ | Read by the `google-cloud-storage` client from the environment, not by `backend/config.py`. The deployed service sets `manualchat-516620`. |
 | MANUALS_DIR | `manuals` | DECISIONS U1. One `{manual_id}/` subdirectory per manual, with the PDF and its JSON record. In Docker: `/data/manuals`. |
 | VEHICLES_DIR | `vehicles` | One `{vehicle_id}/` subdirectory per vehicle profile. In Docker: `/data/vehicles`. |
 | THUMBNAIL_DPI | `150` | The PNG page preview resolution in dots per inch (IMPLEMENTATION Task 5). |
@@ -217,6 +226,21 @@ starts. Restart the frontend after a change to these variables.
 | NEXT_PUBLIC_VIEWER_CLOSE_TRAVEL | `96` | DECISIONS V4. The travel past the pane minimum, in pixels, that snaps the pane closed. |
 | NEXT_PUBLIC_VIEWER_SLICE_CACHE_ENTRIES | `12` | DECISIONS V6. Slice byte windows kept in memory. |
 
+## Deployed service
+
+The backend runs on Cloud Run, revision `manualchat-api-00004-bmg`, in
+`us-east1`. Files are in GCS `manualchat-data`. The chunk index is a Qdrant
+Cloud cluster in `us-east4`. The service is private: an anonymous call gets
+403, and a call with a `gcloud` identity token answers.
+
+Four manuals are loaded and indexed, and `POST /chat` returns cited answers.
+`/health` returns `{"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}`.
+
+The frontend is not deployed. Firebase is not added to the project.
+`frontend/lib/api.ts` can attach a Bearer token through `setAuthToken`, but no
+sign-in flow calls it, so the API is not reachable from a browser yet.
+`DEPLOYMENT.md` holds the full record and the open items.
+
 ## Where the next change goes
 
 - Eval: the harness in `backend/eval/` runs the 16 questions in
@@ -248,22 +272,15 @@ OpenRouter models into the chat model picker. The model in use is DeepSeek V4
 Pro 0813 (`deepseek/deepseek-v4-pro-0813`). The OpenRouter API key goes into
 the Maestro panel, which stores it in VS Code SecretStorage.
 
-The VS Code workspace root sits one level above this repo, so most agent files
-live in the workspace `.github/` folder:
+The agent files all live in this repo, so the `applyTo` globs are relative to
+the repo root and read `**/backend/**`, `**/frontend/**`, and `**/*.md`:
 
-- `AGENTS.md` in this repo: the project rules for the coding agent.
-- `.github/copilot-instructions.md` at the workspace root: the same project
-  rules.
-- `.github/instructions/` at the workspace root: targeted rules for
-  `**/backend/**`, `**/frontend/**`, and `**/*.md`.
-- `.github/skills/` at the workspace root: the `simple-english` and
-  `open-pr` skills.
-- `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md` in this
-  repo: GitHub reads these from the repository.
-
-The workspace agent files are local only. The `applyTo` globs are relative to
-the workspace root, so the workspace `.github/` folder is the right place for
-them.
+- `AGENTS.md`: the project rules for the coding agent.
+- `.github/copilot-instructions.md`: the same project rules for Copilot.
+- `.github/instructions/`: targeted rules for `**/backend/**`,
+  `**/frontend/**`, and `**/*.md`.
+- `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md`: GitHub
+  reads these from the repository.
 
 ### Code graph (graphify)
 
@@ -279,8 +296,8 @@ git-ignored.
 - Trace a link: `graphify path "build_graph" "search_manual"`
 - Explain a symbol: `graphify explain "build_graph"`
 
-The project-scoped skill is `.claude/skills/graphify/`. `CLAUDE.md` tells the
-agent to query the graph before a broad search.
+The `graphify` skill is not tracked in the repo. Install it in the local agent.
+`AGENTS.md` tells the agent to query the graph before a broad search.
 
 ## Deviations from DECISIONS.md (flagged, not silent)
 

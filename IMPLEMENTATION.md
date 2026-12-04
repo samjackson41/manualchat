@@ -65,6 +65,10 @@ requirements. `README.md` holds the environment variable table.
 A browser session keeps one active vehicle. Every chat request carries its
 `vehicle_id`, and retrieval uses that value to scope the search.
 
+That is the development topology. In the deployment, the storage block is GCS
+(`STORAGE_BACKEND=gcs`) and the Qdrant block is a Qdrant Cloud cluster.
+`DEPLOYMENT.md` holds the deployed picture.
+
 ### 2.2 Ingestion pipeline (Task 1)
 
 `backend/ingest.py` turns a stored `source.pdf` into the text and tables that
@@ -160,12 +164,13 @@ disabled manuals and returns each matched row verbatim. `get_page_text` reads
 
 ## 3. HTTP API (Task 5)
 
-`backend/api/main.py` holds every endpoint. CORS allows the Next.js dev server
-on `localhost:3000`.
+`backend/api/main.py` holds every endpoint. CORS defaults to the Next.js dev
+server on `localhost:3000`. The deployed service does not set `CORS_ORIGINS`, so
+it keeps that default.
 
 | Method | Path | Purpose | Response |
 |---|---|---|---|
-| GET | `/health` | Liveness check. | `{"status": "ok"}` |
+| GET | `/health` | Liveness check, plus the storage and Qdrant checks. | `{"status": "ok", "checks": {...}}` |
 | GET | `/models` | The model selector choices. | `{"default": ..., "options": [...]}` |
 | POST | `/chat` | Run one chat turn through the graph. | `{"reply": ..., "model": ...}` |
 | POST | `/chat/stream` | The same turn as Server-Sent Events. | SSE stream |
@@ -174,6 +179,8 @@ on `localhost:3000`.
 | GET | `/manuals/{id}` | One manual, including its ingest progress. | `Manual` |
 | PATCH | `/manuals/{id}` | Enable or disable a manual. | `Manual` |
 | DELETE | `/manuals/{id}` | Purge a manual's index, then remove it. | `{"deleted": "<id>"}` |
+| POST | `/manuals/import` | Load an exported zip from `file` or `gcs_path`, exactly one. | `Manual` with `status="ready"` |
+| POST | `/manuals/import/staged-url` | Start a resumable GCS upload for a large zip. | `{"url", "gcs_path"}` |
 | GET | `/manuals/{id}/pages/{start}-{end}` | A PDF holding those pages, both ends inclusive. | `application/pdf` |
 | GET | `/manuals/{id}/pdf` | The whole stored PDF. | `application/pdf` |
 | GET | `/manuals/{id}/thumbnails/{page}` | One page as a PNG. | `image/png` |
@@ -190,7 +197,9 @@ scopes the turn to one vehicle.
 Status codes:
 
 - `400` for an empty `vehicle_id` or `display_name`, a non-PDF upload, a bad
-  page range, a bad page number, and an LLM failure on `POST /chat`.
+  page range, a bad page number, a bad import source, and an LLM failure on
+  `POST /chat`. An import with neither `file` nor `gcs_path`, or with both,
+  returns `400`, and so does a `gcs_path` that does not start with `imports/`.
 - `404` for an unknown manual or vehicle, and for a manual whose `source.pdf`
   is missing.
 - `409` for an upload whose SHA-256 digest matches an existing manual of the
@@ -362,6 +371,13 @@ cosine distance. An empty `QDRANT_URL` selects the embedded local store at
 ids stay unique across the manuals in one collection. A re-index deletes the
 manual's existing points first, so it never duplicates them.
 
+`_ensure_collection` also creates keyword payload indexes on `vehicle_id` and
+`manual_id`, on every import and index run (`upsert_vectors` calls it). Qdrant
+Cloud refuses a filter on an unindexed key and self-hosted Qdrant does not, so
+the indexes are required in the cloud (DECISIONS R14). The deterministic point
+ids also let `backend/rebuild_from_qdrant.py` rebuild `chunks.json` and
+`vectors.npz` from the store without re-embedding.
+
 A search runs in two stages:
 
 1. Qdrant filters on `vehicle_id` and an optional `manual_id`, and excludes the
@@ -437,9 +453,12 @@ The config groups are:
   `MODEL_*` generation parameters, and the `SUPER_SUB_*` tier table.
 - Agent graph: `AGENT_SYSTEM_PROMPT`, `AGENT_MAX_HOPS`, and
   `AGENT_MAX_TOOL_STEPS`.
-- Local storage: `MANUALS_DIR`, `VEHICLES_DIR`.
+- Local storage: `MANUALS_DIR`, `VEHICLES_DIR`. In a deployment,
+  `STORAGE_BACKEND=gcs` and `GCS_BUCKET` select the GCS backend instead.
 - Manual viewer: `THUMBNAIL_DPI`, `VIEWER_CACHE_MAX_AGE_SECONDS`.
 - Ingestion: the `INGEST_*` pipeline and chunking values.
 - Retrieval: the `QDRANT_*` and `RETRIEVAL_*` values.
+- CORS: `CORS_ORIGINS`. Unset in the deployed service, so it keeps the
+  localhost default.
 - Automated evals: the `EVAL_*` judge and gating values.
 - Monitoring: the `LANGSMITH_*` tracing values.

@@ -229,6 +229,19 @@ def rerank_chunks(
     return ranked[:top_n]
 
 
+def warm_models() -> None:
+    """Load both retrieval models before the first search (Task 3).
+
+    SentenceTransformer and CrossEncoder import torch and load weights on first
+    use; the serving image caches their files (Dockerfile), and this lifts them
+    into memory early so a cold start does not add the load to the first query's
+    latency.
+    """
+    settings = get_settings()
+    _sentence_transformer(settings.retrieval_embed_model)
+    _cross_encoder(settings.retrieval_rerank_model)
+
+
 # --- Qdrant (DECISIONS R3-R4) --------------------------------------------
 
 
@@ -287,13 +300,22 @@ def _payload(chunk: ChunkPayload) -> dict:
 
 
 def _ensure_collection(client, dim: int) -> None:
-    from qdrant_client.models import Distance, VectorParams
+    from qdrant_client.models import Distance, PayloadSchemaType, VectorParams
 
     collection = get_settings().qdrant_collection
     if not client.collection_exists(collection):
         client.create_collection(
             collection_name=collection,
             vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
+        )
+    # Qdrant Cloud refuses filters on unindexed keys (self-hosted does not), and
+    # every query filters by vehicle_id and manual_id. Creating an existing index
+    # is a no-op, so this also repairs collections made before the indexes existed.
+    for field in ("vehicle_id", "manual_id"):
+        client.create_payload_index(
+            collection_name=collection,
+            field_name=field,
+            field_schema=PayloadSchemaType.KEYWORD,
         )
 
 
