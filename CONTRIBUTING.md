@@ -27,6 +27,28 @@ Squash-merge so `main` stays one linear, reviewable history.
 - If a change contradicts a ratified decision, flag it in the PR body **and**
   update `DECISIONS.md` — never silently diverge.
 
+## Keep the PR current as you work
+
+- **Commit per slice, not per session.** Each commit is one small, coherent
+  change (a fix, a deploy step, a docs update), not "everything done today".
+- **Push after each commit.** Do not let commits pile up locally. The PR's head
+  must track the real work as it happens; if you push only at the end, the PR
+  shows an old, incomplete state while the actual work lives only on your
+  machine.
+- **A stale PR head is a defect**, not a nit. If the PR does not contain the
+  change you just made (for example, a new `backend/auth.py` that only exists
+  locally), merging it regresses that work. Push before you call a PR
+  "ready".
+- **Verify push actually happened**, every time, with one quick check:
+
+  ```bash
+  git status -sb            # shows "ahead N" when local has unpushed commits
+  git log origin/<branch>..HEAD --oneline   # lists exactly what is not pushed
+  ```
+
+  If either prints anything, the branch is ahead of the remote and the PR is
+  stale — push it now, then re-check CI on the PR.
+
 ## Branch protection (set up once on GitHub)
 
 Settings → Branches → *Add branch protection rule* for `main`:
@@ -42,9 +64,12 @@ Settings → Branches → *Add branch protection rule* for `main`:
 git checkout main && git pull
 git worktree add .claude/worktrees/rag-retrieval -b feat/rag-retrieval
 cd .claude/worktrees/rag-retrieval
-# ... tinker, commit incrementally ...
-git push -u origin feat/rag-retrieval
-# open the PR, get a review, squash-merge, delete the branch
+# ... tinker ...
+git add -A && git commit -m "feat: one small slice"   # commit per slice
+git push -u origin feat/rag-retrieval                 # push right after committing
+# open the PR, and keep pushing after each later commit
+# ... more tinker → commit → push ...
+# get a review, squash-merge, delete the branch
 ```
 
 ## Isolate each change in a worktree
