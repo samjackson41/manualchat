@@ -159,6 +159,10 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* A tappable control shows its own state, so drop the grey tap flash. */
+    -webkit-tap-highlight-color: transparent;
+    /* The app scrolls in its own panes; keep the page from rubber-banding. */
+    overscroll-behavior-y: none;
   }
 }
 

@@ -15,6 +15,7 @@ import "react-pdf/dist/Page/AnnotationLayer.css";
 import { BookOpenIcon, LoaderCircleIcon, XIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 
 import { useViewer } from "@/app/viewer-runtime";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { loadSliceBytes, loadWholeManualBytes } from "@/lib/pdf-cache";
 import {
   CHAT_RESTORE_TRAVEL,
@@ -249,6 +250,7 @@ export function ManualViewerPanel() {
   const citedRef = useRef<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
   const rowWidth = useRowWidth(paneRef);
+  const isMobile = useIsMobile();
 
   const manual = manuals.find((item) => item.manual_id === manualId) ?? null;
   const manualKey = manual?.manual_id ?? null;
@@ -506,11 +508,13 @@ export function ManualViewerPanel() {
       ref={paneRef}
       aria-label="Manual viewer"
       style={
-        chatHidden ? undefined : { width: clampVisiblePaneWidth(paneWidth, rowWidth) }
+        isMobile || chatHidden
+          ? undefined
+          : { width: clampVisiblePaneWidth(paneWidth, rowWidth) }
       }
       className={cn(
-        "bg-card border-border relative flex flex-col border-l",
-        chatHidden ? "flex-1" : "shrink-0",
+        "bg-card border-border relative flex flex-col lg:border-l",
+        isMobile || chatHidden ? "flex-1" : "shrink-0",
       )}
     >
       <div
@@ -522,7 +526,7 @@ export function ManualViewerPanel() {
         onPointerMove={onResizePointerMove}
         onPointerUp={onResizePointerUp}
         onKeyDown={onResizeKeyDown}
-        className="hover:bg-primary/40 focus-visible:bg-primary/40 absolute top-0 left-0 z-20 h-full w-1.5 -translate-x-1/2 cursor-col-resize touch-none select-none"
+        className="hover:bg-primary/40 focus-visible:bg-primary/40 absolute top-0 left-0 z-20 h-full w-1.5 -translate-x-1/2 cursor-col-resize touch-none select-none hidden lg:block"
       />
       <header className="border-border flex items-center justify-between gap-2 border-b px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">

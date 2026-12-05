@@ -49,7 +49,11 @@ export function VehicleSelector() {
 
   return (
     <div className="flex items-center gap-1.5">
-      <VehiclePicker value={activeVehicleId} onValueChange={selectVehicle} />
+      <VehiclePicker
+        value={activeVehicleId}
+        onValueChange={selectVehicle}
+        triggerClassName="w-36 text-xs lg:w-72"
+      />
 
       {activeVehicle && (
         <ManageVehicleDialog

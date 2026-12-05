@@ -22,8 +22,10 @@ import {
   TrashIcon,
 } from "lucide-react";
 import {
+  createContext,
   forwardRef,
   Fragment,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -33,18 +35,26 @@ import {
   type FC,
 } from "react";
 
-export const ThreadList: FC = () => {
+// Fires when a thread is chosen or started. The mobile layout uses it to jump
+// from the history panel to the chat; the desktop layout ignores it.
+const ThreadActivateContext = createContext<(() => void) | undefined>(
+  undefined,
+);
+
+export const ThreadList: FC<{ onActivate?: () => void }> = ({ onActivate }) => {
   const [search, setSearch] = useState("");
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
 
   return (
-    <ThreadListRoot>
-      <ThreadListNew />
-      {hasThreads && (
-        <ThreadListSearch value={search} onValueChange={setSearch} />
-      )}
-      <ThreadListItems searchQuery={hasThreads ? search : ""} />
-    </ThreadListRoot>
+    <ThreadActivateContext.Provider value={onActivate}>
+      <ThreadListRoot>
+        <ThreadListNew />
+        {hasThreads && (
+          <ThreadListSearch value={search} onValueChange={setSearch} />
+        )}
+        <ThreadListItems searchQuery={hasThreads ? search : ""} />
+      </ThreadListRoot>
+    </ThreadActivateContext.Provider>
   );
 };
 
@@ -262,12 +272,16 @@ const ThreadListItemGroups: FC<{ searchQuery?: string }> = ({
 export const ThreadListNew = forwardRef<
   HTMLButtonElement,
   ComponentPropsWithoutRef<typeof Button> & { labelClassName?: string }
->(({ className, labelClassName, children, ...props }, ref) => {
+>(({ className, labelClassName, children, onClick, ...props }, ref) => {
+  const activate = useContext(ThreadActivateContext);
   return (
     <ThreadListPrimitive.New render={<Button ref={ref} variant="ghost" data-slot="aui_thread-list-new" className={cn(
                 "hover:bg-sidebar-accent data-active:bg-sidebar-accent h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal",
                 className,
-              )} {...props} />}>{children ?? (
+              )} onClick={(event) => {
+                activate?.();
+                onClick?.(event);
+              }} {...props} />}>{children ?? (
                 <>
                   <PlusIcon
                     data-slot="aui_thread-list-new-icon"
@@ -312,6 +326,7 @@ const ThreadListSkeleton: FC = () => {
 
 export const ThreadListItem: FC = () => {
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
+  const activate = useContext(ThreadActivateContext);
   const [isRenaming, setIsRenaming] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
@@ -338,6 +353,7 @@ export const ThreadListItem: FC = () => {
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
           data-slot="aui_thread-list-item-trigger"
+          onClick={() => activate?.()}
           className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none group-hover:pe-9 group-has-focus-visible:pe-9 group-has-data-[state=open]:pe-9 group-data-active:pe-9 focus-visible:ring-1"
         >
           {isRunning && (

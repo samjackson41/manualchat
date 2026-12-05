@@ -222,7 +222,8 @@ export function ManualUpload() {
           setOpen(true);
         }}
       >
-        <UploadIcon /> Upload manual
+        <UploadIcon />
+        <span className="hidden lg:inline">Upload manual</span>
       </Button>
 
       <Dialog

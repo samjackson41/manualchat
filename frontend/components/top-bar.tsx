@@ -26,7 +26,7 @@ export function TopBar({
   const { models, model, setModel } = useModelSelection();
 
   return (
-    <header className="bg-topbar border-border flex flex-col border-b">
+    <header className="bg-topbar border-border flex flex-col border-b pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
       <div className="flex items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Image
@@ -46,30 +46,33 @@ export function TopBar({
             variant={viewerOpen ? "secondary" : "outline"}
             aria-pressed={viewerOpen}
             onClick={onToggleViewer}
+            className="hidden lg:inline-flex"
           >
             <BookOpenIcon /> Manual viewer
           </Button>
-          <Select
-            value={model}
-            items={models.map((option) => ({
-              value: option.id,
-              label: option.label,
-            }))}
-            onValueChange={(value) => {
-              if (value) setModel(value);
-            }}
-          >
-            <SelectTrigger aria-label="Model selector" className="w-44">
-              <SelectValue placeholder="Pick a model" />
-            </SelectTrigger>
-            <SelectContent>
-              {models.map((option) => (
-                <SelectItem key={option.id} value={option.id}>
-                  <span className="block truncate">{option.label}</span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="hidden lg:block">
+            <Select
+              value={model}
+              items={models.map((option) => ({
+                value: option.id,
+                label: option.label,
+              }))}
+              onValueChange={(value) => {
+                if (value) setModel(value);
+              }}
+            >
+              <SelectTrigger aria-label="Model selector" className="w-44">
+                <SelectValue placeholder="Pick a model" />
+              </SelectTrigger>
+              <SelectContent>
+                {models.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    <span className="block truncate">{option.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <ThemeToggle />
         </div>
       </div>
