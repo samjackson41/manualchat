@@ -438,6 +438,11 @@ jobs:
             echo "::notice::${tag} already exists; leaving it in place"
             exit 0
           fi
+          # `git tag -a` needs a committer identity and a fresh runner has none,
+          # which failed the first promoted release. Actions' own bot identity
+          # is the honest author here: a runner, not the operator, made the tag.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" -m "Release ${tag}" "${GITHUB_SHA}"
           git push origin "refs/tags/${tag}"
           echo "tagged ${GITHUB_SHA} as ${tag}" >> "$GITHUB_STEP_SUMMARY"
