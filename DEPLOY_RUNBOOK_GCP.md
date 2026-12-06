@@ -425,3 +425,39 @@ command above already sets it), so `backend/auth.py` is the sole gate. Verified
 A CORS preflight from `https://manualchat-516620.web.app` returns 200 with the
 matching `access-control-allow-origin`; any other origin is refused. `/health`
 remains open.
+
+### Staging origin
+
+A Firebase preview channel gets a random suffix
+(`https://manualchat-516620--staging-gtoeff13.web.app`), so the staging origin
+cannot be hardcoded and stay correct. `deploy-staging` reads the channel URL
+from the Hosting API before the Cloud Run deploy and passes both origins:
+
+```
+CORS_ORIGINS=https://manualchat-516620.web.app,https://manualchat-516620--staging-gtoeff13.web.app
+```
+
+Without that second origin the staging page loads but every API call fails the
+preflight — the deploy looks fine and the app is dead. Production promotion is
+unaffected: it only moves traffic, and `live` is already on the list.
+
+### Sign-up is closed
+
+The Firebase web API key is public by design: it ships in the bundle and in
+`frontend/deploy.sh`, and it identifies the project rather than authorizing
+anything. It is only meaningful if anonymous sign-up is off and the allowlist
+holds. `disabledUserSignup` is `true` on the Identity Platform config, so a
+stranger holding the key cannot create an account:
+
+```
+curl -X POST "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=<web-api-key>" \
+  -d '{"email":"x@example.invalid","password":"abcde12345"}'
+# -> ADMIN_ONLY_OPERATION
+```
+
+Keep it that way. Re-enabling email sign-up would let anyone mint a user; the
+email allowlist still denies them the API, but the project pays the quota.
+
+Do not add an HTTP referrer restriction to the key without also allowing
+`manualchat-516620.firebaseapp.com` and the `<project>.web.app` /
+`<project>--<channel>-<hash>.web.app` origins, or sign-in breaks.

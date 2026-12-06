@@ -191,6 +191,23 @@ jobs:
           ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com
         run: |
           set -euo pipefail
+          # A preview channel gets a random suffix (...--staging-gtoeff13), so the
+          # origin cannot be hardcoded and still be correct. Read it before the
+          # deploy and allow it alongside the live origin; without this the
+          # staging frontend loads but every API call fails CORS preflight.
+          CHANNEL_URL="$(curl -sS --retry 3 --max-time 30 \
+            -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+            -H "X-Goog-User-Project: ${PROJECT}" \
+            "https://firebasehosting.googleapis.com/v1beta1/sites/${PROJECT}/channels/staging" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))' 2>/dev/null || true)"
+          CORS="https://${PROJECT}.web.app"
+          if [ -n "$CHANNEL_URL" ]; then
+            CORS="${CORS},${CHANNEL_URL}"
+          else
+            echo "::warning::staging channel URL not found; staging frontend will be CORS-blocked"
+          fi
+          echo "CORS_ORIGINS=${CORS}" >> "$GITHUB_STEP_SUMMARY"
+
           # `--no-traffic --tag staging` is required: it creates the revision,
           # points the stable `staging---` URL at it, and leaves production at
           # 100% on the current revision. Never deploy without both flags.
@@ -205,7 +222,7 @@ jobs:
             --no-traffic \
             --tag staging \
             --allow-unauthenticated \
-            --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=https://${PROJECT}.web.app" \
+            --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=${CORS}" \
             --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
             --format 'value(status.latestCreatedRevisionName)' > revision.txt
 
