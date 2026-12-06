@@ -222,6 +222,7 @@ jobs:
             --no-traffic \
             --tag staging \
             --allow-unauthenticated \
+            --labels "git-commit=${GITHUB_SHA}" \
             --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=${CORS}" \
             --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
             --format 'value(status.latestCreatedRevisionName)' > revision.txt
@@ -357,7 +358,20 @@ jobs:
             echo "::error::Nothing to promote: the staging tag is empty and no revision input was given"
             exit 1
           fi
-          echo "Promoting $revision (was $current)"
+
+          # The staging tag is the pointer, so a gap between the last push and
+          # this dispatch could promote a revision built from a commit that is
+          # no longer main. Shipping older than main is never what the operator
+          # means, so refuse rather than promote silently.
+          staged_commit="$(gcloud run revisions describe "$revision" \
+            --region "$REGION" --project "$PROJECT" \
+            --format='value(metadata.labels.git-commit)' 2>/dev/null || true)"
+          echo "Promoting $revision (was $current), built from ${staged_commit:-unknown}"
+          if [ -n "$staged_commit" ] && [ "$staged_commit" != "$GITHUB_SHA" ]; then
+            echo "::error::'$revision' was built from $staged_commit, not $GITHUB_SHA. Run staging for this commit first, or pass revision= to promote that build deliberately."
+            exit 1
+          fi
+
           gcloud run services update-traffic "$SERVICE" \
             --to-revisions "${revision}=100" \
             --region "$REGION" --project "$PROJECT"
