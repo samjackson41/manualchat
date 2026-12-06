@@ -48,6 +48,7 @@ from backend import slicer
 from backend import storage
 from backend import thumbnails
 from backend.schemas import ChunkPayload, ImportManifest, Manual, Vehicle
+from backend.version import APP_VERSION
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -60,7 +61,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="ManualChat API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ManualChat API", version=APP_VERSION, lifespan=lifespan)
 
 # Where a client stages an oversized import zip before naming it in
 # POST /manuals/import. Kept out of the `manuals/` namespace on purpose.
@@ -277,7 +278,9 @@ def health() -> dict:
         "qdrant": "ok" if retrieval.qdrant_health() else "error",
     }
     status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
-    return {"status": status, "checks": checks}
+    # `status` stays "ok"/"degraded" so liveness and the existing assertions do
+    # not change meaning; the build id is reported alongside, not folded in.
+    return {"status": status, "version": APP_VERSION, "checks": checks}
 
 
 @app.get("/models")
