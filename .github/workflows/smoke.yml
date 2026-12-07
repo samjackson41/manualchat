@@ -1,0 +1,79 @@
+name: E2E smoke (on demand)
+
+# Runs the end-to-end smoke test (scripts/smoke.py) against a deployed
+# environment on demand. It is not part of the push pipeline: the automatic
+# `smoke-test-staging` job in deploy.yml stays the free liveness/auth/version
+# gate. This job is the one that spends LLM tokens, so a human starts it.
+#
+# Cost: two flash chat calls, well under US$0.01 per run. Pass skip_impeller to
+# run only the spark-plug call and roughly halve that.
+#
+# Auth: the deployment gates every route except /health. The job signs in as a
+# dedicated email/password Firebase smoke account (SMOKE_EMAIL + SMOKE_PASSWORD
+# repo secrets). The account has no IAM role; the allowlist admits it at the app
+# layer only (see deploy.yml AUTH_ALLOWED_EMAILS).
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Deployed base URL (blank = staging tag URL)"
+        type: string
+        required: false
+        default: ""
+      model:
+        description: "OpenRouter model slug"
+        type: choice
+        options:
+          - ~deepseek/deepseek-flash-latest
+          - ~deepseek/deepseek-pro-latest
+        default: ~deepseek/deepseek-flash-latest
+      skip_impeller:
+        description: "Skip the impeller tool-loop regression (halves LLM cost)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: smoke-${{ github.event.inputs.base_url || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke test deployed app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run smoke
+        env:
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          FIREBASE_WEB_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY || 'AIzaSyAnVPTgNUTqWpZCr7zWHEtp3JIWoJ58O8Q' }}
+          BASE_URL: ${{ github.event.inputs.base_url }}
+          MODEL: ${{ github.event.inputs.model }}
+          SKIP_IMPELLER: ${{ github.event.inputs.skip_impeller }}
+        run: |
+          set -euo pipefail
+          args=(--model "$MODEL")
+          [ -n "$BASE_URL" ] && args+=(--base-url "$BASE_URL")
+          [ "$SKIP_IMPELLER" = "true" ] && args+=(--skip-impeller)
+          python3 scripts/smoke.py "${args[@]}" | tee smoke.txt
+          # Re-print the result lines into the job summary for a quick read.
+          {
+            echo "### E2E smoke"
+            echo '```'
+            grep -E '^(PASS|FAIL|->|smoke:)' smoke.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-log
+          path: smoke.txt
+          if-no-files-found: ignore

@@ -225,12 +225,51 @@ instead of rebuilding. `ci.yml` still runs lint/tests on pull requests.
 | version | push to `main` | reads `VERSION`, fails if it is not `MAJOR.MINOR.PATCH` |
 | build | push to `main` | image `sha-<git-sha>` pushed; `out/` uploaded as an artifact |
 | staging | same run, automatic | Firebase channel `staging`, then a new revision `--no-traffic --tag staging` whose `CORS_ORIGINS` includes that channel's URL |
-| smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value |
+| smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value (liveness, auth, version only) |
 | production | `workflow_dispatch` → `production` | traffic to the staged revision; channel `staging` cloned to `live`; commit tagged `vX.Y.Z` |
 
 So yes: a merge to `main` deploys to staging automatically. It does **not**
 touch production traffic — the revision is created behind a tag at 0% and the
 release only moves when a human runs the promote.
+
+### On-demand end-to-end smoke
+
+The automatic `smoke-test-staging` job proves the app is up and the auth gate is
+closed. It does not prove the app *answers*. `scripts/smoke.py` does, and runs
+on demand against any deployed URL:
+
+| Check | Cost | Proves |
+|---|---|---|
+| `/health` 200 + `version` = `VERSION` | free | liveness, correct build |
+| `/manuals`, `/vehicles` with a token | free | auth gate, GCS and Qdrant data intact |
+| `POST /chat` "What is the spark plug gap?" → `0.030`, `Page 31` | ~US$0.001 | graph, retrieval, OpenRouter, grounded citation |
+| `POST /chat` "how do you change the impeller" | ~US$0.001 | the two-tool query that OOM-killed the container; the memory regression |
+
+Flash makes a full run cost well under US$0.01. `--skip-impeller` runs only the
+spark-plug call and roughly halves that. The script only calls read endpoints and
+chat; it never deletes data. A `503` is retried once (Cloud Run restarted the
+instance); a real out-of-memory fails both attempts and stays red.
+
+Run it locally:
+
+```bash
+SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke
+# other target / cheaper run / pro model:
+SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke ARGS="--base-url https://... --skip-impeller --model ~deepseek/deepseek-pro-latest"
+```
+
+Run it from GitHub: **Actions → E2E smoke (on demand) → Run workflow**. Inputs:
+`base_url` (blank = the staging tag URL), `model`, `skip_impeller`. The job signs
+in as the smoke account, prints a `PASS`/`FAIL` line per check, uploads the log,
+and fails the run on any failure.
+
+Auth: the smoke account is `manualchat-smoke@example.com`, an email/password
+Firebase user created by an admin (email self-signup stays disabled). Its email
+is on `AUTH_ALLOWED_EMAILS` in `deploy.yml`; its password lives only as the
+`SMOKE_PASSWORD` repo secret (`SMOKE_EMAIL` holds the address). The account has
+no IAM role, so it can reach the app layer only. The script signs in with the
+public Firebase web API key (`FIREBASE_WEB_API_KEY` repo variable, with the
+in-code default) and never stores the token.
 
 ### Versions
 
