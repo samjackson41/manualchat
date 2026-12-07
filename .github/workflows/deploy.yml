@@ -219,6 +219,8 @@ jobs:
             --region "$REGION" \
             --project "$PROJECT" \
             --service-account "$RUN_SA" \
+            --memory 2Gi \
+            --concurrency 8 \
             --no-traffic \
             --tag staging \
             --allow-unauthenticated \

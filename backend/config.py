@@ -32,6 +32,7 @@ env vars case-insensitively, so:
     qdrant_url              <- QDRANT_URL      (empty = local mode)
     retrieval_embed_model   <- RETRIEVAL_EMBED_MODEL
     retrieval_embed_batch_size <- RETRIEVAL_EMBED_BATCH_SIZE
+    retrieval_rerank_batch_size <- RETRIEVAL_RERANK_BATCH_SIZE
     eval_judge_model        <- EVAL_JUDGE_MODEL
     eval_vehicle_id         <- EVAL_VEHICLE_ID   (the eval manual's vehicle)
     eval_min_pass_rate      <- EVAL_MIN_PASS_RATE
@@ -258,6 +259,9 @@ class Settings(BaseSettings):
     # a large manual and carry the upload dialog's indexing progress (U3).
     retrieval_embed_batch_size: int = 64
     retrieval_rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # R7
+    # Pairs scored per rerank call. A larger batch pads every pair to the batch's
+    # longest input; 32 adds ~400 MiB and overruns a 1 GiB instance.
+    retrieval_rerank_batch_size: int = 8
     retrieval_candidate_k: int = 50  # R8, first-pass candidates for the reranker
     retrieval_top_n: int = 5  # R9, chunks returned to the agent
 

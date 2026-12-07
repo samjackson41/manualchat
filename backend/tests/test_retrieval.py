@@ -128,6 +128,58 @@ def _fake_rerank(_query, chunks, top_n):
     return chunks[:top_n]
 
 
+# --- Inference thread pinning (DECISIONS P1) -----------------------------
+
+
+def test_cpu_quota_threads_from_cpu_max(monkeypatch):
+    """Parse the cgroup v2 quota and clamp the result to [1, 4]."""
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "100000 100000\n")
+    assert retrieval._cpu_quota_threads() == 1
+
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "200000 100000\n")
+    assert retrieval._cpu_quota_threads() == 2
+
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "800000 100000\n")
+    assert retrieval._cpu_quota_threads() == 4
+
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "1200000 100000\n")
+    assert retrieval._cpu_quota_threads() == 4  # clamped
+
+
+def test_cpu_quota_threads_falls_back_to_affinity(monkeypatch):
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "max 100000\n")
+    monkeypatch.setattr(retrieval.os, "sched_getaffinity", lambda _: range(3))
+    assert retrieval._cpu_quota_threads() == 3
+
+
+def test_cpu_quota_threads_empty_file_falls_back(monkeypatch):
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "")
+    monkeypatch.setattr(retrieval.os, "sched_getaffinity", lambda _: range(2))
+    assert retrieval._cpu_quota_threads() == 2
+
+
+def test_rerank_passes_configured_batch_size(monkeypatch):
+    """`rerank_chunks` forwards the configured batch size to the cross-encoder."""
+    import numpy as np
+
+    calls: dict = {}
+
+    class FakeCrossEncoder:
+        def predict(self, pairs, batch_size=None):
+            calls["batch_size"] = batch_size
+            return np.full(len(pairs), 0.5)
+
+    from backend.schemas import ChunkPayload
+
+    chunks = [ChunkPayload(text="text one", vehicle_id="v", manual_id="m", page_number=1)]
+
+    monkeypatch.setattr(retrieval, "_cross_encoder", lambda name: FakeCrossEncoder())
+    retrieval.rerank_chunks("q", chunks, top_n=1)
+
+    assert calls["batch_size"] == get_settings().retrieval_rerank_batch_size
+    assert get_settings().retrieval_rerank_batch_size == 8
+
+
 def _store_ingested_manual(pages: dict[int, str]) -> str:
     manual = storage.store_manual(
         source_pdf=b"%PDF-fake",

@@ -110,7 +110,8 @@ docker push $IMG
 gcloud run deploy manualchat-api \
   --image $IMG \
   --region us-east1 \
-  --memory 1Gi \
+  --memory 2Gi \
+  --concurrency 8 \
   --timeout 300 \
   --service-account manualchat-deploy@$P.iam.gserviceaccount.com \
   --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
