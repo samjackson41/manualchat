@@ -56,5 +56,10 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      # `test:static` existed but no workflow ran it, so the auth-boundary and
+      # backend-URL guards could rot unnoticed.
+      - name: Static tests
+        run: npm run test:static
+
       - name: Build
         run: npm run build
