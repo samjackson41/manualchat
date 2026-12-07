@@ -1,14 +1,31 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
-import { ManualViewerPanel } from "@/components/manual-viewer";
 import { MobileNav, type MobilePanel } from "@/components/mobile-nav";
 import { TopBar } from "@/components/top-bar";
 import { cn } from "@/lib/utils";
 import { useViewer } from "./viewer-runtime";
 import { useVehicles } from "./vehicle-runtime";
+
+// pdf.js and react-pdf are about 1.4 MB of the initial load and the reader
+// needs them only for the manual pane. Load that pane on first open so the
+// chat renders fast on a phone; the fallback holds the pane's place.
+const ManualViewerPanel = dynamic(
+  () => import("@/components/manual-viewer").then((m) => m.ManualViewerPanel),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        aria-label="Manual viewer"
+        aria-busy="true"
+        className="bg-card border-border flex min-h-0 flex-1 flex-col lg:border-l"
+      />
+    ),
+  },
+);
 
 export default function Home() {
   const {
