@@ -7,7 +7,7 @@
     "build": "next build",
     "typecheck": "tsc --noEmit",
     "start": "next start",
-    "test:static": "node tests/auth-fetch.test.mjs"
+    "test:static": "node tests/auth-fetch.test.mjs && node --test --experimental-strip-types tests/backend-url.test.mjs"
   },
   "dependencies": {
     "@assistant-ui/core": "^0.3.28",

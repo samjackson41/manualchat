@@ -1,8 +1,35 @@
 // Typed calls to the ManualChat backend. Field names stay snake_case to match
 // the wire format exactly, so there is no mapping layer to drift.
 
-const BACKEND_URL =
-  process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
+// A Firebase preview channel (`<project>--staging-<hash>.web.app`) is a
+// separate deployment of the backend too: `deploy-staging` creates a revision
+// behind the `staging` tag and allows that channel's origin in its CORS list.
+// Reusing the production URL here would make every staging API call depend on
+// production's CORS config and serve production's revision, which is how
+// staging ended up showing no manuals while production was fine.
+//
+// Cloud Run derives the tagged URL by prefixing the tag to the service
+// hostname, so it is computed rather than configured: one build serves both
+// channels, and promotion (which clones this channel to `live`) still yields a
+// production site that points at production.
+export function resolveBackendUrl(
+  hostname: string,
+  configured: string,
+): string {
+  const isPreviewChannel = /--staging-/.test(hostname);
+  if (!isPreviewChannel) return configured;
+  // Only a deployed backend has a tagged sibling. A localhost default is left
+  // alone so a staged channel previewed locally still reaches the dev server.
+  if (!/^https:\/\/[^/]*\.a\.run\.app/.test(configured)) return configured;
+  return configured.replace(/^https:\/\/(?!staging---)/, "https://staging---");
+}
+
+// Prerendering has no `window`; the static export is a client app, so the
+// browser resolves this once on load.
+const BACKEND_URL = resolveBackendUrl(
+  typeof window === "undefined" ? "" : window.location.hostname,
+  process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000",
+);
 
 // Cloud Run's request-body cap; a larger zip goes through the staged upload.
 export const STAGED_UPLOAD_THRESHOLD = 32 * 1024 * 1024;

@@ -224,7 +224,7 @@ instead of rebuilding. `ci.yml` still runs lint/tests on pull requests.
 |---|---|---|
 | version | push to `main` | reads `VERSION`, fails if it is not `MAJOR.MINOR.PATCH` |
 | build | push to `main` | image `sha-<git-sha>` pushed; `out/` uploaded as an artifact |
-| staging | same run, automatic | new revision `--no-traffic --tag staging`; Firebase channel `staging` |
+| staging | same run, automatic | Firebase channel `staging`, then a new revision `--no-traffic --tag staging` whose `CORS_ORIGINS` includes that channel's URL |
 | smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value |
 | production | `workflow_dispatch` → `production` | traffic to the staged revision; channel `staging` cloned to `live`; commit tagged `vX.Y.Z` |
 
@@ -430,16 +430,24 @@ remains open.
 
 A Firebase preview channel gets a random suffix
 (`https://manualchat-516620--staging-gtoeff13.web.app`), so the staging origin
-cannot be hardcoded and stay correct. `deploy-staging` reads the channel URL
-from the Hosting API before the Cloud Run deploy and passes both origins:
+cannot be hardcoded and stay correct. `deploy-staging` therefore deploys the
+channel **first**, then reads its URL from the Hosting API, then creates the
+Cloud Run revision with both origins:
 
 ```
 CORS_ORIGINS=https://manualchat-516620.web.app,https://manualchat-516620--staging-gtoeff13.web.app
 ```
 
-Without that second origin the staging page loads but every API call fails the
-preflight — the deploy looks fine and the app is dead. Production promotion is
-unaffected: it only moves traffic, and `live` is already on the list.
+The order matters. A read-only lookup on a project that has no channel yet —
+first deploy, or after the 30-day preview channel expires — returns `404`, so
+`CORS_ORIGINS` would hold the live origin alone. Without that second origin the
+staging page loads but every `/manuals`, `/models`, and `/vehicles` call fails
+the preflight: the deploy looks fine, production works, and staging shows no
+manuals. To make that unrepresentable, the job fails when the URL is still
+missing after deploying the channel, rather than warning and continuing.
+
+Production promotion is unaffected: it only moves traffic, and `live` is already
+on the list.
 
 ### Sign-up is closed
 

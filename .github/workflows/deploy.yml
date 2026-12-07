@@ -180,6 +180,25 @@ jobs:
           create_credentials_file: true
           export_environment_variables: true
 
+      # The channel must exist before the revision that allows it: the origin is
+      # read here and baked into CORS_ORIGINS below. Deploying the channel first
+      # also covers a fresh project and a channel that expired after 30 days,
+      # which a read-only lookup cannot (a missing channel 404s and would leave
+      # the revision without the staging origin, so staging is dead while prod
+      # is fine).
+      - name: Deploy staging frontend channel
+        working-directory: frontend
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          # 30d is the API maximum. Keeping the pointer periodic is fine: a push
+          # to main resets it, and promote happens soon after staging passes.
+          npx --yes firebase-tools@15.38.1 hosting:channel:deploy staging \
+            --project "$PROJECT" \
+            --expires 30d \
+            --non-interactive
+
       - name: Deploy revision with tag, no traffic
         id: deploy
         env:
@@ -192,20 +211,20 @@ jobs:
         run: |
           set -euo pipefail
           # A preview channel gets a random suffix (...--staging-gtoeff13), so the
-          # origin cannot be hardcoded and still be correct. Read it before the
-          # deploy and allow it alongside the live origin; without this the
-          # staging frontend loads but every API call fails CORS preflight.
+          # origin cannot be hardcoded and still be correct. The step above has
+          # just created or refreshed the channel, so this read succeeds; a miss
+          # here means staging would ship CORS-dead, so fail instead of warning.
           CHANNEL_URL="$(curl -sS --retry 3 --max-time 30 \
             -H "Authorization: Bearer $(gcloud auth print-access-token)" \
             -H "X-Goog-User-Project: ${PROJECT}" \
             "https://firebasehosting.googleapis.com/v1beta1/sites/${PROJECT}/channels/staging" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))' 2>/dev/null || true)"
           CORS="https://${PROJECT}.web.app"
-          if [ -n "$CHANNEL_URL" ]; then
-            CORS="${CORS},${CHANNEL_URL}"
-          else
-            echo "::warning::staging channel URL not found; staging frontend will be CORS-blocked"
+          if [ -z "$CHANNEL_URL" ]; then
+            echo "::error::staging channel URL not found right after deploying it; refusing to publish a revision without the staging origin"
+            exit 1
           fi
+          CORS="${CORS},${CHANNEL_URL}"
           echo "CORS_ORIGINS=${CORS}" >> "$GITHUB_STEP_SUMMARY"
 
           # `--no-traffic --tag staging` is required: it creates the revision,
@@ -250,19 +269,6 @@ jobs:
             echo "- revision: \`$REVISION\` (0% traffic)"
             echo "- url: $STAGING_URL"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Deploy staging frontend channel
-        working-directory: frontend
-        env:
-          PROJECT: ${{ vars.GCP_PROJECT_ID }}
-        run: |
-          set -euo pipefail
-          # 30d is the API maximum. Keeping the pointer periodic is fine: a push
-          # to main resets it, and promote happens soon after staging passes.
-          npx --yes firebase-tools@15.38.1 hosting:channel:deploy staging \
-            --project "$PROJECT" \
-            --expires 30d \
-            --non-interactive
 
   smoke-test-staging:
     name: Smoke test staging
