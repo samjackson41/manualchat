@@ -67,7 +67,7 @@ export default function Home() {
     <main className="flex h-dvh flex-col">
       <TopBar viewerOpen={viewerOpen} onToggleViewer={onToggleViewer} />
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
         <aside
           className={cn(
             "bg-sidebar border-sidebar-border flex-col border-r",
