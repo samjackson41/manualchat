@@ -156,8 +156,9 @@
 - Deployed-app smoke test: `scripts/smoke.py` runs on demand (`make smoke`, or
   the *E2E smoke (on demand)* workflow). It checks health and version, reads
   `/manuals` and `/vehicles` with a Firebase token, then asks the spark-plug
-  question and asserts `0.030` on `Page 31`. A second chat asks the impeller
-  question as a memory regression. It signs in as the dedicated
+  question and asserts `0.030` on `Page 31`, then runs a quality regression:
+  a second, multi-tool question that must answer with a page and not crash. It
+  signs in as the dedicated
   `manualchat-smoke@example.com` account (DECISIONS T5, T6).
 
 ## What is left
@@ -211,9 +212,9 @@
   exceeds it. The smoke test reproduced it on staging (revision
   `manualchat-api-00022-xik`, commit `42cff79`): asking on the 1789-chunk
   manual logged `Memory limit of 1024 MiB exceeded` at 1042-1113 MiB. The
-  impeller question, which calls `search_manual` twice, OOMs every run; the
-  single-tool spark-plug question sometimes OOMs on a cold instance and passes
-  warm. The fix is on the `fix/chat-stream-memory` branch (bounded rerank
+  quality-regression question, which calls `search_manual` twice, OOMs every
+  run; the single-tool spark-plug question sometimes OOMs on a cold instance
+  and passes warm. The fix is on the `fix/chat-stream-memory` branch (bounded rerank
   memory, ONNX Runtime) but is not on `main`, so production still carries it.
 
 ## Decisions

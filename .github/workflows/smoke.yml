@@ -5,8 +5,9 @@ name: E2E smoke (on demand)
 # `smoke-test-staging` job in deploy.yml stays the free liveness/auth/version
 # gate. This job is the one that spends LLM tokens, so a human starts it.
 #
-# Cost: two flash chat calls, well under US$0.01 per run. Pass skip_impeller to
-# run only the spark-plug call and roughly halve that.
+# Cost: two flash chat calls, well under US$0.01 per run. Pass skip_quality to
+# run only the spark-plug call and roughly halve that. The second call is the
+# quality regression: a multi-tool question that must answer with a page.
 #
 # Auth: the deployment gates every route except /health. The job signs in as a
 # dedicated email/password Firebase smoke account (SMOKE_EMAIL + SMOKE_PASSWORD
@@ -28,8 +29,8 @@ on:
           - ~deepseek/deepseek-flash-latest
           - ~deepseek/deepseek-pro-latest
         default: ~deepseek/deepseek-flash-latest
-      skip_impeller:
-        description: "Skip the impeller tool-loop regression (halves LLM cost)"
+      skip_quality:
+        description: "Skip the quality regression (halves LLM cost)"
         type: boolean
         default: false
 
@@ -55,12 +56,12 @@ jobs:
           FIREBASE_WEB_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY || 'AIzaSyAnVPTgNUTqWpZCr7zWHEtp3JIWoJ58O8Q' }}
           BASE_URL: ${{ github.event.inputs.base_url }}
           MODEL: ${{ github.event.inputs.model }}
-          SKIP_IMPELLER: ${{ github.event.inputs.skip_impeller }}
+          SKIP_QUALITY: ${{ github.event.inputs.skip_quality }}
         run: |
           set -euo pipefail
           args=(--model "$MODEL")
           [ -n "$BASE_URL" ] && args+=(--base-url "$BASE_URL")
-          [ "$SKIP_IMPELLER" = "true" ] && args+=(--skip-impeller)
+          [ "$SKIP_QUALITY" = "true" ] && args+=(--skip-quality)
           python3 scripts/smoke.py "${args[@]}" | tee smoke.txt
           # Re-print the result lines into the job summary for a quick read.
           {

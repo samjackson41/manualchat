@@ -94,7 +94,7 @@ graph: ## Rebuild the code graph (docs: /graphify --update in the assistant)
 # On-demand end-to-end smoke against a deployed env. Needs SMOKE_EMAIL and
 # SMOKE_PASSWORD (the Firebase smoke account) exported in the shell. Defaults to
 # the staging tag URL; override with SMOKE_BASE_URL or pass ARGS, e.g.
-#   make smoke ARGS="--base-url https://... --skip-impeller"
+#   make smoke ARGS="--base-url https://... --skip-quality"
 smoke: ## Run the e2e smoke test (usage: make smoke [SMOKE_BASE_URL=...] [ARGS="..."])
 	python3 scripts/smoke.py $(ARGS)
 

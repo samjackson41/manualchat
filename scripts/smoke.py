@@ -8,8 +8,9 @@ Proves the deployed app actually works, not just that it is up. Four checks:
       least one manual is ready with chunks (auth, GCS, and Qdrant data intact).
   B   POST /chat answers "What is the spark plug gap?" with the documented
       value "0.030" and "Page 31" (graph + retrieval + OpenRouter + grounding).
-  C   POST /chat answers "how do you change the impeller", the two-tool query
-      that OOM-killed the container in production, so the regression stays fixed.
+  C   Quality regression: POST /chat answers a second, multi-tool question
+      ("how do you change the impeller") to the same standard, so an answer
+      that regresses in quality or dies from memory pressure fails the run.
 
 Only flash is used, so a full run costs well under one US cent. The script uses
 the standard library only and never mutates server data: it calls read endpoints
@@ -156,9 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-version", default=None, help="assert /health version (default: read VERSION)")
     parser.add_argument("--timeout", type=float, default=120.0, help="per chat request, seconds")
     parser.add_argument("--deep", action="store_true",
-                        help="also run the impeller tool-loop regression (implied by default)")
-    parser.add_argument("--skip-impeller", action="store_true",
-                        help="skip the impeller regression to halve LLM cost")
+                        help="also run the quality regression (implied by default)")
+    parser.add_argument("--skip-quality", action="store_true",
+                        help="skip the quality regression to halve LLM cost")
     args = parser.parse_args(argv)
 
     base = args.base_url.rstrip("/")
@@ -184,24 +185,36 @@ def main(argv: list[str] | None = None) -> int:
     print(f"      vehicle={vehicle_id or '<none>'}")
 
     run("chat: spark plug gap", lambda: _spark_plug(base, token, args.model, vehicle_id, args.timeout))
-    if not args.skip_impeller:
-        run("chat: impeller (tool loop)", lambda: _impeller(base, token, args.model, vehicle_id, args.timeout))
+    if not args.skip_quality:
+        run("chat: quality regression", lambda: _quality_regression(base, token, args.model, vehicle_id, args.timeout))
 
     print(f"-> {'PASS' if failures == 0 else f'{failures} FAILED'}")
     return 0 if failures == 0 else 1
 
 
+SPARK_PLUG_QUERY = "What is the spark plug gap?"
+SPARK_PLUG_EXPECT = ("0.030", "Page 31")
+# A second, multi-tool question. It catches a quality regression and the
+# memory-pressure crash, because it calls search_manual more than once.
+QUALITY_QUERY = "how do you change the impeller"
+QUALITY_MIN_CHARS = 60
+
+
 def _spark_plug(base: str, token: str, model: str, vehicle_id: str, timeout: float) -> str:
-    reply = chat(base, token, "What is the spark plug gap?", model, vehicle_id, timeout)
-    for needle in ("0.030", "Page 31"):
+    reply = chat(base, token, SPARK_PLUG_QUERY, model, vehicle_id, timeout)
+    for needle in SPARK_PLUG_EXPECT:
         if needle not in reply:
             raise SmokeError(f"reply missing {needle!r}: {reply[:200]}")
     return "0.030 in. on Page 31"
 
 
-def _impeller(base: str, token: str, model: str, vehicle_id: str, timeout: float) -> str:
-    reply = chat(base, token, "how do you change the impeller", model, vehicle_id, timeout)
-    return f"{len(reply)} chars"
+def _quality_regression(base: str, token: str, model: str, vehicle_id: str, timeout: float) -> str:
+    reply = chat(base, token, QUALITY_QUERY, model, vehicle_id, timeout)
+    if len(reply) < QUALITY_MIN_CHARS:
+        raise SmokeError(f"answer too short ({len(reply)} < {QUALITY_MIN_CHARS} chars): {reply[:200]}")
+    if "page" not in reply.lower():
+        raise SmokeError(f"answer cites no page: {reply[:200]}")
+    return f"{len(reply)} chars, cites a page"
 
 
 if __name__ == "__main__":

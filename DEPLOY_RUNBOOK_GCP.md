@@ -243,9 +243,9 @@ on demand against any deployed URL:
 | `/health` 200 + `version` = `VERSION` | free | liveness, correct build |
 | `/manuals`, `/vehicles` with a token | free | auth gate, GCS and Qdrant data intact |
 | `POST /chat` "What is the spark plug gap?" → `0.030`, `Page 31` | ~US$0.001 | graph, retrieval, OpenRouter, grounded citation |
-| `POST /chat` "how do you change the impeller" | ~US$0.001 | the two-tool query that OOM-killed the container; the memory regression |
+| `POST /chat` "how do you change the impeller" | ~US$0.001 | quality regression: a second, multi-tool question must answer, cite a page, and not crash on memory |
 
-Flash makes a full run cost well under US$0.01. `--skip-impeller` runs only the
+Flash makes a full run cost well under US$0.01. `--skip-quality` runs only the
 spark-plug call and roughly halves that. The script only calls read endpoints and
 chat; it never deletes data. A `503` is retried once (Cloud Run restarted the
 instance); a real out-of-memory fails both attempts and stays red.
@@ -255,11 +255,11 @@ Run it locally:
 ```bash
 SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke
 # other target / cheaper run / pro model:
-SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke ARGS="--base-url https://... --skip-impeller --model ~deepseek/deepseek-pro-latest"
+SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke ARGS="--base-url https://... --skip-quality --model ~deepseek/deepseek-pro-latest"
 ```
 
 Run it from GitHub: **Actions → E2E smoke (on demand) → Run workflow**. Inputs:
-`base_url` (blank = the staging tag URL), `model`, `skip_impeller`. The job signs
+`base_url` (blank = the staging tag URL), `model`, `skip_quality`. The job signs
 in as the smoke account, prints a `PASS`/`FAIL` line per check, uploads the log,
 and fails the run on any failure.
 
