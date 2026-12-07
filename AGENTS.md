@@ -14,9 +14,11 @@ Plan first, then make one small change at a time. Commit each step with a
 Conventional Commit message. After each step, run the cheapest check that proves
 the change works and report the command and the output.
 
-Never force-push, delete branches or commits, delete data, push, or open a pull
-request without a clear instruction. Never read or print a secret, key, token, or
-`.env` file. Work only inside this repo.
+Never force-push, delete branches or commits, or delete data without a clear
+instruction. Commit, push, and open pull requests as `CONTRIBUTING.md` directs:
+commit per slice and push after each commit so the PR head tracks the work.
+Never read or print a secret, key, token, or `.env` file. Work only inside this
+repo.
 
 ## Rules
 
