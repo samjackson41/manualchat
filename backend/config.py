@@ -30,8 +30,7 @@ env vars case-insensitively, so:
     langsmith_endpoint      <- LANGSMITH_ENDPOINT
     ingest_chunk_tokens     <- INGEST_CHUNK_TOKENS
     qdrant_url              <- QDRANT_URL      (empty = local mode)
-    retrieval_embed_model   <- RETRIEVAL_EMBED_MODEL
-    retrieval_embed_batch_size <- RETRIEVAL_EMBED_BATCH_SIZE
+    retrieval_models_dir    <- RETRIEVAL_MODELS_DIR  (ONNX models + tokenizers)
     retrieval_rerank_batch_size <- RETRIEVAL_RERANK_BATCH_SIZE
     eval_judge_model        <- EVAL_JUDGE_MODEL
     eval_vehicle_id         <- EVAL_VEHICLE_ID   (the eval manual's vehicle)
@@ -253,6 +252,12 @@ class Settings(BaseSettings):
     qdrant_path: str = "qdrant"  # local-mode on-disk dir, repo-relative
     qdrant_collection: str = "manualchat_chunks"  # R4
     qdrant_api_key: str = ""  # R5 (empty in dev; production sets it via env)
+    # ONNX models directory, relative to the repo root (or absolute). Expected
+    # files: bi_encoder.onnx, bi_encoder.onnx.data, bi_encoder_tokenizer.json,
+    # cross_encoder.onnx, cross_encoder.onnx.data, cross_encoder_tokenizer.json.
+    retrieval_models_dir: str = "models"
+    # Model identity for zip-import compatibility checks (DECISIONS R6-R7). The
+    # actual inference runs ONNX Runtime and never touches sentence-transformers.
     retrieval_embed_model: str = "multi-qa-mpnet-base-dot-v1"  # R6
     retrieval_embed_dim: int = 768  # the pinned embedder's vector size (import check)
     # Chunks embedded per call while indexing. Batches keep peak memory low on

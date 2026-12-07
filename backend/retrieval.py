@@ -15,10 +15,10 @@ Chunking follows the ratified values (DECISIONS D9-D11, D13):
 
 Storage follows D9-R9: an embedded local Qdrant (a directory on disk, no
 server, no network, no credentials) with the ``qdrant_collection`` collection.
-Heavy imports (tiktoken, sentence-transformers, qdrant-client) are deferred to
-the functions that need them, so importing this module is free and does not
-download a model. Run it with ``python -m backend.retrieval <manual_id>`` to
-index, or add a query argument to search.
+Heavy imports (tiktoken, onnxruntime, tokenizers, qdrant-client) are deferred to
+the functions that need them, so importing this module is free.  Run it with
+``python -m backend.retrieval <manual_id>`` to index, or add a query argument to
+search.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ import sys
 import uuid
 from functools import lru_cache
 from pathlib import Path
+
+import numpy as np
 
 from backend import storage
 from backend.config import get_settings
@@ -188,29 +190,15 @@ def build_chunks(
     return chunks
 
 
-# --- Embedding and reranking (DECISIONS R6-R8) ----------------------------
+# --- ONNX Runtime inference (DECISIONS R6-R8) ------------------------------
 
 
-def pin_inference_threads() -> None:
-    """Pin torch's intra-op threads to the container CPU quota.
-
-    ``torch.get_num_threads()`` sizes its pool from the host core count, not the
-    cgroup quota, so a 1-vCPU Cloud Run instance still spins up 6 threads that
-    contend for one core. Read the cgroup v2 ``cpu.max`` quota (``"<quota>
-    <period>"`` or ``"max <period>"``), fall back to the affinity CPU count, and
-    clamp to ``[1, 4]`` — the clamp is fixed rather than a tunable because it
-    bounds one thing: intra-op parallelism, which never needs to exceed one
-    thread per available core here. Interop threads are left at torch's default
-    unless a thread can be set before the pool starts.
-    """
-    import torch
-
-    quota = _cpu_quota_threads()
-    torch.set_num_threads(quota)
-    try:
-        torch.set_num_interop_threads(1)
-    except RuntimeError:
-        pass  # the interop pool has already started; leave it at its default
+def _models_dir() -> Path:
+    """Absolute path to the ONNX models directory, relative to this package."""
+    configured = Path(get_settings().retrieval_models_dir)
+    if configured.is_absolute():
+        return configured
+    return Path(__file__).resolve().parent / configured
 
 
 def _read_cpu_max() -> str:
@@ -240,45 +228,89 @@ def _cpu_quota_threads() -> int:
     return min(max(quota, 1), 4)
 
 
+def _ort_session_options():
+    """SessionOptions with thread counts pinned to the container CPU quota."""
+    import onnxruntime
+
+    opts = onnxruntime.SessionOptions()
+    quota = _cpu_quota_threads()
+    opts.intra_op_num_threads = quota
+    opts.inter_op_num_threads = 1
+    return opts
+
+
 @lru_cache(maxsize=None)
-def _sentence_transformer(model_name: str):
-    from sentence_transformers import SentenceTransformer
+def _hf_tokenizer(name: str):
+    """Load a HuggingFace ``tokenizer.json`` from the models directory."""
+    from tokenizers import Tokenizer
 
-    pin_inference_threads()
-    return SentenceTransformer(model_name)
+    return Tokenizer.from_file(str(_models_dir() / f"{name}_tokenizer.json"))
 
 
 @lru_cache(maxsize=None)
-def _cross_encoder(model_name: str):
-    from sentence_transformers import CrossEncoder
-    import torch
+def _ort_session(model_name: str):
+    """Load an ONNX model, pinning threads to the container CPU quota."""
+    import onnxruntime
 
-    pin_inference_threads()
+    return onnxruntime.InferenceSession(
+        str(_models_dir() / f"{model_name}.onnx"),
+        _ort_session_options(),
+        providers=["CPUExecutionProvider"],
+    )
 
-    # ms-marco outputs raw logits; sigmoid maps them to 0-1 relevance, so a
-    # score above 0.7 means "very likely relevant" (DECISIONS R7, Task 3 done-when).
-    return CrossEncoder(model_name, activation_fn=torch.nn.Sigmoid())
+
+def _tokenize_batch(tokenizer, texts: list[str]) -> tuple:
+    """Encode a batch of single texts, returning (input_ids, attention_mask)."""
+    all_ids = [tokenizer.encode(t).ids for t in texts]
+    max_len = max((len(ids) for ids in all_ids), default=1)
+    input_ids = np.zeros((len(texts), max_len), dtype=np.int64)
+    attention_mask = np.zeros((len(texts), max_len), dtype=np.int64)
+    for i, ids in enumerate(all_ids):
+        input_ids[i, : len(ids)] = ids
+        attention_mask[i, : len(ids)] = 1
+    return input_ids, attention_mask
+
+
+def _tokenize_pairs(tokenizer, pairs: list[tuple[str, str]]) -> tuple:
+    """Encode (query, chunk) pairs for the cross-encoder."""
+    all_ids = [tokenizer.encode(q, d).ids for q, d in pairs]
+    max_len = max((len(ids) for ids in all_ids), default=1)
+    input_ids = np.zeros((len(pairs), max_len), dtype=np.int64)
+    attention_mask = np.zeros((len(pairs), max_len), dtype=np.int64)
+    for i, ids in enumerate(all_ids):
+        input_ids[i, : len(ids)] = ids
+        attention_mask[i, : len(ids)] = 1
+    return input_ids, attention_mask
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    """Embed texts with the first-pass bi-encoder, L2-normalized (R6)."""
-    model = _sentence_transformer(get_settings().retrieval_embed_model)
-    return model.encode(texts, normalize_embeddings=True).tolist()
+    """Embed texts with the bi-encoder ONNX model, L2-normalized (R6)."""
+    session = _ort_session("bi_encoder")
+    tok = _hf_tokenizer("bi_encoder")
+    input_ids, attention_mask = _tokenize_batch(tok, texts)
+    hidden = session.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})[0]
+    emb = hidden[:, 0, :]  # CLS pooling
+    emb = emb / np.linalg.norm(emb, axis=1, keepdims=True)
+    return emb.astype(np.float32).tolist()
 
 
 def rerank_chunks(
     query: str, chunks: list[ChunkPayload], top_n: int
 ) -> list[ChunkPayload]:
-    """Second pass with the cross-encoder (R7), keeping the top-n by score."""
+    """Second pass with the cross-encoder ONNX model (R7), keeping top-n."""
     if not chunks:
         return []
-    model = _cross_encoder(get_settings().retrieval_rerank_model)
-    scores = model.predict(
-        [(query, c.text) for c in chunks],
-        batch_size=get_settings().retrieval_rerank_batch_size,
-    )
+    session = _ort_session("cross_encoder")
+    tok = _hf_tokenizer("cross_encoder")
+    pairs = [(query, c.text) for c in chunks]
+    input_ids, attention_mask = _tokenize_pairs(tok, pairs)
+    logits = session.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})[0]
+    scores = 1.0 / (1.0 + np.exp(-logits))  # sigmoid
     ranked = sorted(
-        (c.model_copy(update={"score": float(score)}) for c, score in zip(chunks, scores)),
+        (
+            c.model_copy(update={"score": float(score)})
+            for c, score in zip(chunks, scores.flatten())
+        ),
         key=lambda c: c.score,
         reverse=True,
     )
@@ -286,16 +318,16 @@ def rerank_chunks(
 
 
 def warm_models() -> None:
-    """Load both retrieval models before the first search (Task 3).
+    """Load both ONNX sessions before the first search (Task 3).
 
-    SentenceTransformer and CrossEncoder import torch and load weights on first
-    use; the serving image caches their files (Dockerfile), and this lifts them
-    into memory early so a cold start does not add the load to the first query's
+    The serving image carries the ONNX files (Dockerfile); this lifts them into
+    memory early so a cold start does not add the load to the first query's
     latency.
     """
-    settings = get_settings()
-    _sentence_transformer(settings.retrieval_embed_model)
-    _cross_encoder(settings.retrieval_rerank_model)
+    _ort_session("bi_encoder")
+    _ort_session("cross_encoder")
+    _hf_tokenizer("bi_encoder")
+    _hf_tokenizer("cross_encoder")
 
 
 # --- Qdrant (DECISIONS R3-R4) --------------------------------------------

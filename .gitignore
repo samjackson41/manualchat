@@ -37,3 +37,4 @@ Makefile.local
 
 # Spike experiments (moved to ../spikes)
 /spike/
+backend/models/

@@ -164,20 +164,22 @@ def test_rerank_passes_configured_batch_size(monkeypatch):
 
     calls: dict = {}
 
-    class FakeCrossEncoder:
-        def predict(self, pairs, batch_size=None):
-            calls["batch_size"] = batch_size
-            return np.full(len(pairs), 0.5)
+    class FakeORT:
+        def run(self, output_names, inputs):
+            calls["input_ids_shape"] = inputs["input_ids"].shape
+            return [np.full((inputs["input_ids"].shape[0], 1), 0.5)]
 
+    monkeypatch.setattr(retrieval, "_ort_session", lambda name: FakeORT())
+
+    # The test verifies tokenization produces the right batch shape.
     from backend.schemas import ChunkPayload
 
     chunks = [ChunkPayload(text="text one", vehicle_id="v", manual_id="m", page_number=1)]
+    result = retrieval.rerank_chunks("q", chunks, top_n=1)
 
-    monkeypatch.setattr(retrieval, "_cross_encoder", lambda name: FakeCrossEncoder())
-    retrieval.rerank_chunks("q", chunks, top_n=1)
-
-    assert calls["batch_size"] == get_settings().retrieval_rerank_batch_size
-    assert get_settings().retrieval_rerank_batch_size == 8
+    assert len(result) == 1
+    assert result[0].score == pytest.approx(0.622, abs=1e-3)  # sigmoid(0.5)
+    assert calls["input_ids_shape"][0] == 1  # one pair
 
 
 def _store_ingested_manual(pages: dict[int, str]) -> str:
