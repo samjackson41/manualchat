@@ -31,8 +31,10 @@ export function MobileNav({
           aria-current={panel === id ? "page" : undefined}
           onClick={() => onSelect(id)}
           className={cn(
-            "flex flex-1 flex-col items-center gap-1 py-2 text-xs font-medium",
-            panel === id ? "text-primary" : "text-muted-foreground",
+            "flex min-h-16 flex-1 flex-col items-center justify-center gap-0.5 py-2 text-xs font-medium transition-colors",
+            panel === id
+              ? "text-primary"
+              : "text-muted-foreground active:text-foreground",
           )}
         >
           <Icon className="size-5" aria-hidden />
