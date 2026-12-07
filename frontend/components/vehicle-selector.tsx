@@ -48,8 +48,12 @@ export function VehicleSelector() {
   );
 
   return (
-    <div className="flex items-center gap-1.5">
-      <VehiclePicker value={activeVehicleId} onValueChange={selectVehicle} />
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <VehiclePicker
+        value={activeVehicleId}
+        onValueChange={selectVehicle}
+        triggerClassName="w-full min-w-0 text-xs max-lg:min-h-10 sm:w-36 lg:w-72"
+      />
 
       {activeVehicle && (
         <ManageVehicleDialog
@@ -217,6 +221,7 @@ function ManageVehicleDialog({
         variant="outline"
         size="icon"
         aria-label="Manage vehicle"
+        className="max-lg:size-10"
         onClick={() => {
           setName(vehicle.display_name);
           setConfirmId(null);

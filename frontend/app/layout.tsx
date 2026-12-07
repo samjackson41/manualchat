@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
 import { AuthGate } from "./auth-gate";
@@ -11,6 +11,12 @@ import { ViewerProvider } from "./viewer-runtime";
 export const metadata: Metadata = {
   title: "ManualChat",
   description: "Grounded repair-manual assistant",
+};
+
+// Draw edge to edge so the top bar and bottom nav can pad around the notch and
+// home indicator with their own background reaching the screen edges.
+export const viewport: Viewport = {
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
