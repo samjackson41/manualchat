@@ -15,6 +15,7 @@ export function ThemeToggle() {
       aria-label={label}
       title={label}
       aria-pressed={theme === "dark"}
+      className="max-lg:size-10"
       onClick={toggleTheme}
     >
       {theme === "dark" ? <SunIcon /> : <MoonIcon />}

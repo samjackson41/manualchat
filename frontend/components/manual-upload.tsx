@@ -217,6 +217,7 @@ export function ManualUpload() {
       <Button
         variant="outline"
         aria-label="Upload manual"
+        className="max-lg:h-10 max-lg:px-3"
         onClick={() => {
           reset();
           setOpen(true);
