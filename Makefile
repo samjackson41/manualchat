@@ -13,7 +13,7 @@ MODEL ?= ~deepseek/deepseek-flash-latest
 .DEFAULT_GOAL := help
 
 .PHONY: help build backend frontend down ps status health models chat \
-        logs-backend logs-frontend backend-shell clean
+        logs-backend logs-frontend backend-shell clean graph
 
 help: ## List all documented targets (shared + local)
 	@grep -hE '^[a-zA-Z0-9_.-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -51,7 +51,7 @@ status: ## Check services run and are up to date
 		for f in "$$@"; do t="$$(stat -c %Y "$$f" 2>/dev/null || echo 0)"; [ "$$t" -gt "$$nm" ] && nm=$$t; done; \
 		if [ "$$nm" -gt "$$im" ]; then echo "  $$label  STALE (run: make build)"; else echo "  $$label up to date"; fi; \
 	}; \
-	check_img "backend image" manualchat-backend backend/uv.lock backend/pyproject.toml backend/Dockerfile; \
+	check_img "backend image" manualchat-backend backend/uv.lock backend/pyproject.toml backend/Dockerfile.dev; \
 	check_img "frontend image" manualchat-frontend frontend/package.json frontend/package-lock.json frontend/Dockerfile; \
 	echo; echo "Git"; \
 	echo "  branch            $$(git rev-parse --abbrev-ref HEAD)"; \
@@ -87,6 +87,9 @@ backend-shell: ## Open a bash shell in the backend container
 
 clean: ## Stop containers and remove orphans
 	docker compose down --remove-orphans
+
+graph: ## Rebuild the code graph (docs: /graphify --update in the assistant)
+	graphify update .
 
 # Personal aliases (git-ignored) are loaded last so they can add/shadow targets.
 # The leading '-' means a missing Makefile.local is not an error.

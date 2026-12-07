@@ -11,7 +11,7 @@
 // the same ArrayBuffer throws. A Blob is immutable and can be read again, which
 // also keeps the viewer safe under React StrictMode's double mount.
 
-import { manualPagesUrl, manualPdfUrl } from "./api";
+import { authFetch, manualPagesUrl, manualPdfUrl } from "./api";
 import { SLICE_CACHE_ENTRIES } from "./viewer-config";
 
 const WHOLE_CACHE_NAME = "manualchat-manual-pdf";
@@ -46,7 +46,7 @@ export async function loadSliceBytes(
     rememberSlice(key, hit);
     return hit;
   }
-  const res = await fetch(manualPagesUrl(manualId, start, end));
+  const res = await authFetch(manualPagesUrl(manualId, start, end));
   if (!res.ok) {
     throw new Error(`Could not load pages ${start}-${end} (${res.status})`);
   }
@@ -69,7 +69,7 @@ export async function loadWholeManualBytes(manualId: string): Promise<Blob> {
   const hit = cache ? await cache.match(url) : undefined;
   if (hit) return hit.blob();
 
-  const res = await fetch(url);
+  const res = await authFetch(url);
   if (!res.ok) {
     throw new Error(`Could not load the manual (${res.status})`);
   }

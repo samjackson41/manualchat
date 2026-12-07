@@ -24,6 +24,15 @@ vehicles/*/
 # vehicles. Keep it out of git.
 qdrant/
 
+# The graphify knowledge graph is generated from source and docs. Rebuild it with
+# `graphify update .`; like the stores above, it is not source.
+graphify-out/
+
+# Each change runs in its own worktree under .claude/worktrees/ (CONTRIBUTING.md).
+.claude/worktrees/
+# Local tool state, not source.
+.claude/
+
 Makefile.local
 
 # Spike experiments (moved to ../spikes)

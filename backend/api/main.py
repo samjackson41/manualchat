@@ -5,8 +5,14 @@ calling `llm.chat` directly — this is what proves the reply went through the
 LangGraph graph (the "done when" criterion).
 """
 
+import asyncio
 import hashlib
+import io
 import json
+import time
+import uuid
+import zipfile
+from dataclasses import dataclass
 
 from fastapi import (
     BackgroundTasks,
@@ -18,31 +24,88 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from contextlib import asynccontextmanager
+
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+import numpy as np
+import pymupdf
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 
 from backend.agent.graph import ask, graph
-from backend.config import get_settings, model_label
+from backend.config import (
+    get_settings,
+    ingest_dependencies_available,
+    model_label,
+    warn_on_cors_default,
+)
 from backend.llm import LLMError
+from backend import auth
 from backend import ingest
 from backend import retrieval
 from backend import slicer
 from backend import storage
 from backend import thumbnails
-from backend.schemas import Manual, Vehicle
+from backend.schemas import ChunkPayload, ImportManifest, Manual, Vehicle
+from backend.version import APP_VERSION
 
-app = FastAPI(title="ManualChat API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Run LLM-bound torch/model loads in a worker so the startup probe returns
+    # before the slow sentence-transformers import and first search.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        await asyncio.get_running_loop().run_in_executor(pool, retrieval.warm_models)
+    yield
+
+
+app = FastAPI(title="ManualChat API", version=APP_VERSION, lifespan=lifespan)
+
+# Where a client stages an oversized import zip before naming it in
+# POST /manuals/import. Kept out of the `manuals/` namespace on purpose.
+_IMPORT_STAGING_PREFIX = "imports/"
+
+# How long a staged object keeps its UUID name before import accepts it. The
+# name is random, so an expired object can no longer be resolved to a live
+# upload; it is swept from the bucket by lifecycle/age rules (DEPLOYMENT M2).
+_IMPORT_STAGING_EXPIRY_SECONDS = 3600
+
+_settings = get_settings()
 
 # The Next.js dev server (localhost:3000) calls this API from the browser; the
 # allowed origins come from CORS_ORIGINS in the configuration.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=get_settings().cors_origins,
+    allow_origins=[
+        o.strip() for o in _settings.cors_origins.split(",") if o.strip()
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def firebase_auth_gate(request: Request, call_next):
+    # Prioritize readiness and CORS: /health must answer without a token, and an
+    # OPTIONS preflight (no Authorization header) must reach CORSMiddleware so
+    # the browser can decide to send the real request. Everything else is gated.
+    if request.url.path != "/health" and request.method != "OPTIONS":
+        try:
+            auth.authorize(request)
+        except auth.AuthError as exc:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": str(exc)},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
+# A deployment sized for preprocessed zips cannot run Docling. Refuse
+# POST /manuals up front rather than accept an upload and mark it "error".
+warn_on_cors_default(_settings)
+_INGEST_AVAILABLE = ingest_dependencies_available()
 
 
 class ChatRequest(BaseModel):
@@ -66,9 +129,158 @@ class ManualUpdate(BaseModel):
     display_name: str | None = None
 
 
+def _human_size(num_bytes: int) -> str:
+    """A size in the largest whole unit, for limit error messages."""
+    value, unit = float(num_bytes), "bytes"
+    for step in (("KiB", 1024), ("MiB", 1024), ("GiB", 1024)):
+        if value < 1024:
+            break
+        value /= step[1]
+        unit = step[0]
+    return f"{int(value)} {unit}" if unit == "bytes" else f"{value:.1f} {unit}"
+
+
+def _duplicate_for(vehicle_id: str, content_hash: str) -> HTTPException | None:
+    """The 409 to raise when a manual of `vehicle_id` shares `content_hash`."""
+    existing = storage.find_duplicate(vehicle_id, content_hash)
+    if existing is None:
+        return None
+    return HTTPException(
+        status_code=409,
+        detail=(
+            f"this manual is already uploaded for this vehicle "
+            f'(duplicate of "{existing.display_name}")'
+        ),
+    )
+
+
+@dataclass
+class _ImportBundle:
+    """The validated contents of an import zip, ready to persist."""
+
+    source_pdf: bytes
+    display_name: str
+    source_filename: str
+    content_hash: str
+    page_count: int
+    chunk_count: int
+    chunks: list
+    vectors: object
+    vectors_bytes: bytes
+    extra: dict[str, bytes]
+
+
+def _parse_import_zip(content: bytes) -> _ImportBundle:
+    """Validate an import zip and return its contents (DEPLOYMENT M2).
+
+    Every rejection happens here, before any storage write, so a bad zip (or a
+    zip bomb) leaves no manual and no objects behind.
+    """
+    settings = get_settings()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="file is not a valid zip") from None
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > settings.import_max_members:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"zip has {len(infos)} members, over the limit of "
+                    f"{settings.import_max_members}"
+                ),
+            )
+        total = sum(info.file_size for info in infos)
+        if total > settings.import_max_decompressed_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"zip expands to {_human_size(total)}, over the limit of "
+                    f"{_human_size(settings.import_max_decompressed_bytes)}"
+                ),
+            )
+
+        names = set(zf.namelist())
+        if "manifest.json" not in names:
+            raise HTTPException(status_code=400, detail="zip is missing manifest.json")
+        manifest = ImportManifest.model_validate_json(zf.read("manifest.json"))
+
+        if manifest.embed_model != settings.retrieval_embed_model:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"embedding model mismatch: zip uses {manifest.embed_model}, "
+                    f"service expects {settings.retrieval_embed_model}"
+                ),
+            )
+        if manifest.vector_dim != settings.retrieval_embed_dim:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"vector dimension mismatch: zip uses {manifest.vector_dim}, "
+                    f"service expects {settings.retrieval_embed_dim}"
+                ),
+            )
+
+        for name, digest in manifest.files.items():
+            if name not in names:
+                raise HTTPException(status_code=400, detail=f"zip is missing {name}")
+            if hashlib.sha256(zf.read(name)).hexdigest() != digest:
+                raise HTTPException(status_code=400, detail=f"hash mismatch for {name}")
+
+        source_pdf = zf.read("source.pdf")
+        try:
+            pymupdf.open(stream=source_pdf, filetype="pdf").close()
+        except Exception:
+            raise HTTPException(
+                status_code=400, detail="source.pdf does not open"
+            ) from None
+
+        chunks = [
+            ChunkPayload.model_validate(c) for c in json.loads(zf.read("chunks.json"))
+        ]
+        vectors_bytes = zf.read("vectors.npz")
+        vectors = np.load(io.BytesIO(vectors_bytes))["vectors"]
+        if len(chunks) != manifest.chunk_count or vectors.shape[0] != manifest.chunk_count:
+            raise HTTPException(status_code=400, detail="chunk and vector counts do not match")
+        if vectors.shape[1] != manifest.vector_dim:
+            raise HTTPException(
+                status_code=400, detail="vector dimension does not match the manifest"
+            )
+
+        source = Manual.model_validate_json(zf.read("manual.json"))
+
+        extra: dict[str, bytes] = {}
+        for name in manifest.files:
+            if name not in ("manual.json", "source.pdf", "chunks.json", "vectors.npz"):
+                extra[name] = zf.read(name)
+
+    return _ImportBundle(
+        source_pdf=source_pdf,
+        display_name=source.display_name,
+        source_filename=source.source_filename,
+        content_hash=hashlib.sha256(source_pdf).hexdigest(),
+        page_count=manifest.page_count,
+        chunk_count=manifest.chunk_count,
+        chunks=chunks,
+        vectors=vectors,
+        vectors_bytes=vectors_bytes,
+        extra=extra,
+    )
+
+
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    checks = {
+        "storage": "ok" if storage.storage_health() else "error",
+        "qdrant": "ok" if retrieval.qdrant_health() else "error",
+    }
+    status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
+    # `status` stays "ok"/"degraded" so liveness and the existing assertions do
+    # not change meaning; the build id is reported alongside, not folded in.
+    return {"status": status, "version": APP_VERSION, "checks": checks}
 
 
 @app.get("/models")
@@ -110,21 +322,23 @@ async def create_manual(
         raise HTTPException(status_code=400, detail="vehicle_id is required")
     if not display_name.strip():
         raise HTTPException(status_code=400, detail="display_name is required")
+    if not _INGEST_AVAILABLE:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "this deployment serves pre-processed manuals only; upload a "
+                "zip via POST /manuals/import instead of a raw PDF"
+            ),
+        )
 
     content = await file.read()
     if not content.startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="file is not a PDF")
 
     content_hash = hashlib.sha256(content).hexdigest()
-    existing = storage.find_duplicate(vehicle_id.strip(), content_hash)
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"this manual is already uploaded for this vehicle "
-                f"(duplicate of \"{existing.display_name}\")"
-            ),
-        )
+    duplicate = _duplicate_for(vehicle_id.strip(), content_hash)
+    if duplicate is not None:
+        raise duplicate
 
     manual = storage.store_manual(
         source_pdf=content,
@@ -135,6 +349,138 @@ async def create_manual(
     )
     background_tasks.add_task(ingest.ingest_in_background, manual.manual_id)
     return manual
+
+
+@app.post("/manuals/import/staged-url")
+def import_staged_url(
+    name: str, size: int, expires_in: int | None = None
+) -> dict[str, str | int]:
+    """Start a resumable upload for a zip too large to POST (over 32 MiB).
+
+    Returns `{"url", "gcs_path"}`. The client PUTs the zip bytes to `url`, then
+    calls `POST /manuals/import` with `gcs_path`. `size` must be declared so it
+    can be capped and handed to GCS as the upload's content length; `expires_in`
+    bounds how long the returned session stays usable.
+    """
+    if not name or "/" in name:
+        raise HTTPException(status_code=400, detail="name must be a bare filename")
+    settings = get_settings()
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="size must be positive")
+    if size > settings.import_max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"size over the limit: {_human_size(size)} "
+                f"(max {_human_size(settings.import_max_bytes)})"
+            ),
+        )
+    if expires_in is not None and not 0 < expires_in <= 3600:
+        raise HTTPException(
+            status_code=400, detail="expires_in must be between 1 and 3600 seconds"
+        )
+    object_name = f"{_IMPORT_STAGING_PREFIX}{uuid.uuid4()}/{name}"
+    result = {
+        "gcs_path": object_name,
+        "expires_at": int(time.time()) + _IMPORT_STAGING_EXPIRY_SECONDS,
+    }
+    try:
+        result["url"] = storage.staged_url(object_name, size=size)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return result
+
+
+@app.post("/manuals/import")
+async def import_manual(
+    vehicle_id: str = Form(...),
+    file: UploadFile | None = File(None),
+    gcs_path: str | None = Form(None),
+) -> Manual:
+    """Import an exported manual zip without re-embedding (DEPLOYMENT M2).
+
+    The zip is the output of `python -m backend.export <id>`. The manifest is
+    checked (per-file hashes, the embedding model, and the vector dimension),
+    the files are stored under a fresh manual id for the given vehicle, and the
+    vectors are upserted as-is.
+
+    Cloud Run rejects request bodies over 32 MiB, which a large scanned manual
+    exceeds. Such a zip is uploaded to the bucket first and named here with
+    `gcs_path` instead of posted as `file`.
+    """
+    if not vehicle_id.strip():
+        raise HTTPException(status_code=400, detail="vehicle_id is required")
+    if storage.get_vehicle(vehicle_id.strip()) is None:
+        raise HTTPException(status_code=404, detail="vehicle not found")
+
+    if (file is None) == (gcs_path is None):
+        raise HTTPException(
+            status_code=400, detail="provide exactly one of file or gcs_path"
+        )
+    if gcs_path is not None:
+        if not gcs_path.startswith(_IMPORT_STAGING_PREFIX):
+            raise HTTPException(
+                status_code=400,
+                detail=f"gcs_path must start with {_IMPORT_STAGING_PREFIX}",
+            )
+        try:
+            content = storage.read_staged_bytes(gcs_path)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="gcs_path not found") from None
+    else:
+        content = await file.read()
+
+    manual_id: str | None = None
+    try:
+        parsed = _parse_import_zip(content)
+
+        # Refuse a duplicate before writing anything, mirroring POST /manuals.
+        duplicate = _duplicate_for(vehicle_id.strip(), parsed.content_hash)
+        if duplicate is not None:
+            raise duplicate
+
+        manual = storage.store_manual(
+            source_pdf=parsed.source_pdf,
+            vehicle_id=vehicle_id.strip(),
+            display_name=parsed.display_name,
+            source_filename=parsed.source_filename,
+            content_hash=parsed.content_hash,
+        )
+        manual_id = manual.manual_id
+        storage.update_manual(
+            manual.manual_id,
+            status="ready",
+            page_count=parsed.page_count,
+            chunk_count=parsed.chunk_count,
+        )
+
+        for chunk in parsed.chunks:
+            chunk.manual_id = manual.manual_id
+            chunk.vehicle_id = vehicle_id.strip()
+
+        for name, data in parsed.extra.items():
+            storage.write_manual_text(manual.manual_id, name, data.decode())
+        storage.write_manual_text(
+            manual.manual_id,
+            "chunks.json",
+            json.dumps([c.model_dump(mode="json") for c in parsed.chunks], indent=2),
+        )
+        storage.write_manual_bytes(manual.manual_id, "vectors.npz", parsed.vectors_bytes)
+
+        retrieval.upsert_vectors(
+            manual.manual_id, parsed.chunks, parsed.vectors.tolist()
+        )
+    except Exception:
+        # A partial write leaves a manual that lists but never returns search
+        # results; delete the record and its prefix so a retry starts clean.
+        if manual_id is not None:
+            storage.delete_manual(manual_id)
+        raise
+    finally:
+        # A staged zip leaks if import fails, so delete it on every path.
+        if gcs_path is not None:
+            storage.delete_staged(gcs_path)
+    return storage.get_manual(manual.manual_id)
 
 
 @app.get("/manuals")
@@ -158,8 +504,15 @@ def _slice_etag(manual_id: str, start: int, end: int) -> str:
     the page range are stable, because a manual never changes after upload
     (DECISIONS U1, V5).
     """
-    stat = (storage.manual_dir(manual_id) / "source.pdf").stat()
-    seed = f"{manual_id}:{start}-{end}:{stat.st_size}:{stat.st_mtime_ns}"
+    size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
+    seed = f"{manual_id}:{start}-{end}:{size}:{mtime_ns}"
+    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+
+
+def _pdf_etag(manual_id: str) -> str:
+    """A strong ETag for the whole stored PDF."""
+    size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
+    seed = f"{manual_id}:{size}:{mtime_ns}"
     return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
 
 
@@ -208,21 +561,25 @@ def get_page_slice(
 
 
 @app.get("/manuals/{manual_id}/pdf")
-def get_manual_pdf(manual_id: str) -> FileResponse:
+def get_manual_pdf(manual_id: str, request: Request) -> Response:
     """Serve the manual's whole stored PDF (DECISIONS V2).
 
     The viewer shows the full manual on demand, so the reader can read it in
-    the app. The bytes are the uploaded ``source.pdf``, streamed as-is.
+    the app. The bytes are the uploaded ``source.pdf``.
     """
     if storage.get_manual(manual_id) is None:
         raise HTTPException(status_code=404, detail="manual not found")
-    source = storage.manual_dir(manual_id) / "source.pdf"
-    if not source.is_file():
+    if not storage.manual_file_exists(manual_id, "source.pdf"):
         raise HTTPException(status_code=404, detail="source.pdf is missing")
-    return FileResponse(
-        source,
+
+    etag = _pdf_etag(manual_id)
+    headers = _viewer_cache_headers(etag)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(
+        content=storage.read_manual_bytes(manual_id, "source.pdf"),
         media_type="application/pdf",
-        headers=_viewer_cache_headers(),
+        headers=headers,
     )
 
 

@@ -13,3 +13,7 @@ npm-debug.log*
 
 # env files (never commit a real key)
 .env*
+!.env.example
+
+# firebase CLI local cache
+/.firebase/

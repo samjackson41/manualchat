@@ -21,13 +21,19 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --all-groups
 
       - name: Syntax check
         run: uv run python -m compileall -q agent api config.py llm.py __init__.py
 
       - name: Run tests
         run: uv run pytest
+
+      # The version lives in four files; a bump that updates one and forgets
+      # another would ship a build whose version field lies. Checked here so it
+      # fails on the PR rather than after a staging deploy.
+      - name: Version copies agree
+        run: uv run pytest tests/test_version.py
 
   frontend:
     name: Frontend — type check and build

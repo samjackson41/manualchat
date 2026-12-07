@@ -15,6 +15,7 @@ import {
 import { ManualUpload } from "@/components/manual-upload";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { VehicleSelector } from "@/components/vehicle-selector";
+import { APP_COMMIT, APP_VERSION } from "@/lib/version";
 
 export function TopBar({
   viewerOpen,
@@ -80,6 +81,17 @@ export function TopBar({
         aria-hidden="true"
         className="from-primary via-primary/40 h-0.5 bg-linear-to-r to-transparent"
       />
+      {/* Which build is serving this page. Short SHA, so a screenshot can be
+          matched to a revision without opening Cloud Run. */}
+      <p
+        className="text-muted-foreground px-4 pb-1 text-right text-[10px] tabular-nums select-text"
+        title={`version ${APP_VERSION}`}
+      >
+        v{APP_VERSION}
+        {APP_COMMIT && APP_COMMIT !== "dev"
+          ? ` · ${APP_COMMIT.slice(0, 7)}`
+          : ""}
+      </p>
     </header>
   );
 }

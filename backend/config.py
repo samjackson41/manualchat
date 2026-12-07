@@ -13,6 +13,9 @@ env vars case-insensitively, so:
     storage_backend         <- STORAGE_BACKEND   (local or gcs)
     gcs_bucket              <- GCS_BUCKET        (gcs backend only)
     cors_origins            <- CORS_ORIGINS      (comma-separated)
+    auth_enabled            <- AUTH_ENABLED      (bool, off unless "true")
+    firebase_project_id     <- FIREBASE_PROJECT_ID  (ID token `aud` claim)
+    auth_allowed_emails     <- AUTH_ALLOWED_EMAILS  (comma-separated)
     model_default           <- MODEL_DEFAULT
     model_options           <- MODEL_OPTIONS   (comma-separated)
     super_sub_tiers         <- SUPER_SUB_TIERS         (JSON)
@@ -37,6 +40,7 @@ env vars case-insensitively, so:
 
 from functools import lru_cache
 import json
+import sys
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -98,9 +102,25 @@ class Settings(BaseSettings):
     # --- CORS (browser origins allowed to call the API) ---
     # Development defaults to the Next.js dev server. A deployment sets the
     # frontend origin, comma-separated, via CORS_ORIGINS.
-    cors_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
-    )
+    #
+    # Stored as a plain string (not `list[str]`): pydantic-settings JSON-decodes
+    # a `list[str]` env value *before* any `before` validator runs, so a
+    # comma-separated origin string would crash Settings() — the same reason
+    # `auth_allowed_emails` is a string. Split at the point of use.
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    # --- Firebase Auth gate (DECISIONS R12 alternative) ---
+    # Firebase Hosting (the frontend origin) cannot sit behind IAP, so the API
+    # enforces access here: a request must carry a Firebase ID token minted by
+    # Google sign-in whose email is in `auth_allowed_emails`. Off unless
+    # AUTH_ENABLED=true, so local dev and /health are unaffected.
+    auth_enabled: bool = False
+    # Audience for Firebase ID tokens is the project id (the `aud` claim).
+    firebase_project_id: str = ""
+    # Comma-separated string (not a list field): pydantic-settings JSON-decodes
+    # `list[str]` env values before the `before` validator, so a plain string is
+    # split in `auth.py` instead of relying on that broken path.
+    auth_allowed_emails: str = ""
 
     # --- Model selection (DECISIONS M1-M3) ---
     model_default: str = _FLASH
@@ -233,6 +253,7 @@ class Settings(BaseSettings):
     qdrant_collection: str = "manualchat_chunks"  # R4
     qdrant_api_key: str = ""  # R5 (empty in dev; production sets it via env)
     retrieval_embed_model: str = "multi-qa-mpnet-base-dot-v1"  # R6
+    retrieval_embed_dim: int = 768  # the pinned embedder's vector size (import check)
     # Chunks embedded per call while indexing. Batches keep peak memory low on
     # a large manual and carry the upload dialog's indexing progress (U3).
     retrieval_embed_batch_size: int = 64
@@ -267,7 +288,16 @@ class Settings(BaseSettings):
     langsmith_project: str = "manualchat"
     langsmith_endpoint: str = "https://api.smith.langchain.com"
 
-    @field_validator("model_options", "cors_origins", mode="before")
+    # --- Zip import limits (DEPLOYMENT M2) ---
+    # A staged upload hands out a write-capable GCS URL, so it must be bounded:
+    # `import_max_bytes` caps the bytes the client may store, and the zip itself
+    # is refused before extraction if it exceeds `import_max_decompressed_bytes`
+    # in total or `import_max_members` entries (a zip bomb guard).
+    import_max_bytes: int = 1_073_741_824  # 1 GiB, the deployed container ceiling
+    import_max_decompressed_bytes: int = 1_073_741_824  # 1 GiB, matches the container
+    import_max_members: int = 10_000
+
+    @field_validator("model_options", mode="before")
     @classmethod
     def _split_comma_list(cls, value):
         """Allow `X=a,b,c` (comma-separated) in addition to a list."""
@@ -283,11 +313,11 @@ class Settings(BaseSettings):
             return json.loads(value)
         return value
 
-    @field_validator("langsmith_tracing", mode="before")
+    @field_validator("langsmith_tracing", "auth_enabled", mode="before")
     @classmethod
     def _empty_string_means_off(cls, value):
-        # Compose passes `LANGSMITH_TRACING=${LANGSMITH_TRACING:-}`, which is an
-        # empty string when the host shell leaves it unset; that means off.
+        # Compose/Cloud Run pass `${VAR:-}` as an empty string when the host
+        # shell leaves it unset; that means off for booleans.
         if value == "":
             return False
         return value
@@ -312,3 +342,45 @@ def get_settings() -> Settings:
 def model_label(slug: str) -> str:
     """Friendly dropdown label for a model slug, falling back to the slug tail."""
     return _MODEL_LABELS.get(slug, slug.rsplit("/", 1)[-1])
+
+
+_LOCALHOST_ORIGINS = frozenset(
+    {"http://localhost:3000", "http://127.0.0.1:3000"}
+)
+
+
+def cors_is_default_dev(settings: Settings) -> bool:
+    """True when CORS_ORIGINS is still the local-dev default or empty.
+
+    Services are detected by their backend: the GCS backend only runs in a
+    deployment, where a dev default would block every browser preflight.
+    """
+    origins = {
+        o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()
+    }
+    return settings.storage_backend == "gcs" and (
+        not origins or origins <= _LOCALHOST_ORIGINS
+    )
+
+
+def warn_on_cors_default(settings: Settings) -> None:
+    """Log a prominent warning when a deployment looks misconfigured."""
+    if cors_is_default_dev(settings):
+        print(
+            "MANUALCHAT CORS MISCONFIGURATION: STORAGE_BACKEND=gcs but "
+            "CORS_ORIGINS is unset or still the localhost dev default; every "
+            "browser preflight will be blocked. Set CORS_ORIGINS to the "
+            "frontend origin(s).",
+            file=sys.stderr,
+        )
+
+
+def ingest_dependencies_available() -> bool:
+    """True when the pipeline (Docling + torchvision) can be imported.
+
+    The deployed serving image omits the `ingest` group, so `POST /manuals`
+    must refuse cleanly instead of accepting an upload it can never finish.
+    """
+    from importlib.util import find_spec
+
+    return find_spec("docling") is not None and find_spec("torchvision") is not None

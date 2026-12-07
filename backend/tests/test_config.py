@@ -18,6 +18,21 @@ def test_model_options_accept_comma_separated_string():
     assert settings.model_options == ["~a/one", "~b/two"]
 
 
+def test_cors_origins_accepts_plain_origin_string(monkeypatch):
+    """A single origin must not crash Settings (it is not valid JSON)."""
+    monkeypatch.setenv("CORS_ORIGINS", "https://manualchat-516620.web.app")
+    settings = Settings()
+    assert settings.cors_origins == "https://manualchat-516620.web.app"
+
+
+def test_cors_origins_accepts_comma_separated(monkeypatch):
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://a.example.com,https://b.example.com",
+    )
+    assert Settings().cors_origins == "https://a.example.com,https://b.example.com"
+
+
 def test_flash_selects_the_fast_tier():
     """Flash: author Flash @ high, working model Flash @ low (DECISIONS M1)."""
     tier = Settings().tier_for_model("~deepseek/deepseek-flash-latest")
