@@ -369,13 +369,20 @@ def index_manual(manual_id: str, *, embed=None, on_progress=None) -> int:
         return 0
 
     embed_fn = embed or embed_texts
-    vectors: list[list[float]] = []
     batch = get_settings().retrieval_embed_batch_size
+    # Embed shortest-first: a batch pads to its longest member, and chunks vary
+    # widely (a table can be 20x a caption), so grouping by length stops short
+    # chunks paying for a long neighbour's padding. Vectors go back by original
+    # index, so chunk order and point ids stay as built (DECISIONS R10).
+    order = sorted(range(len(chunks)), key=lambda i: len(chunks[i].text))
+    embedded: list[tuple[int, list[float]]] = []
     for start in range(0, len(chunks), batch):
-        texts = [c.text for c in chunks[start : start + batch]]
-        vectors.extend(embed_fn(texts))
+        indices = order[start : start + batch]
+        for index, vector in zip(indices, embed_fn([chunks[i].text for i in indices])):
+            embedded.append((index, vector))
         if on_progress is not None:
             on_progress(min(start + batch, len(chunks)), len(chunks))
+    vectors = [vector for _, vector in sorted(embedded, key=lambda pair: pair[0])]
     upsert_vectors(manual_id, chunks, vectors)
     _persist_chunks_and_vectors(manual_id, chunks, vectors)
     storage.update_manual(manual_id, chunk_count=len(chunks))

@@ -18,6 +18,18 @@
   deployed service uses Qdrant Cloud. A search reranks its results and returns
   a score from 0 to 1.
 
+- Ingest speed: indexing is CPU-bound, not memory-bound, so more RAM does not
+  make it faster. Measured on the 375-page Rhino manual, the indexing stage is
+  now ~1.8x faster and conversion ~1.1x faster, at the same peak memory of
+  under 2 GB on the 15 GB box. End to end that is roughly a quarter less wall
+  clock, because conversion still dominates. Two changes did it (DECISIONS R10,
+  D15). Chunks now embed shortest-first, so a batch no longer pads every short
+  chunk to its longest neighbour, which alone took embedding from 1.46 to 2.99
+  chunks/s. The embed batch went from 64 to 128 for another ~1.4x at flat
+  memory; together the two gave 1.72 to 3.04 chunks/s, 1.8x. Docling threads
+  went from 2 to 6 and its batch from 1 to 4, which took conversion from 3.07
+  to 2.78 s/page.
+
 - Vehicle profiles: `GET/POST /vehicles` and `PATCH/DELETE /vehicles/{id}`
   create, rename, and delete vehicles. A chat can be scoped to one vehicle.
 

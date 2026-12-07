@@ -228,12 +228,12 @@ class Settings(BaseSettings):
     # Citations carry the physical PDF page number; printed page numbers are
     # not recovered (DECISIONS D12).
     ingest_use_printed_page_numbers: bool = False
-    # Docling runtime flags. `FAST` table mode and the low thread/batch values
-    # keep peak memory below the spike's documented crash threshold.
+    # Docling runtime flags. `FAST` table mode keeps peak memory low; the
+    # thread/batch values are the measured sweet spot (DECISIONS D15).
     ingest_do_table_structure: bool = True
     ingest_table_mode: str = "FAST"
-    ingest_threads: int = 2
-    ingest_batch_size: int = 1
+    ingest_threads: int = 6
+    ingest_batch_size: int = 4
 
     # --- Chunking (DECISIONS D9-D13) ---
     # Split prose on section headings and keep each table as one chunk (D9).
@@ -254,9 +254,10 @@ class Settings(BaseSettings):
     qdrant_api_key: str = ""  # R5 (empty in dev; production sets it via env)
     retrieval_embed_model: str = "multi-qa-mpnet-base-dot-v1"  # R6
     retrieval_embed_dim: int = 768  # the pinned embedder's vector size (import check)
-    # Chunks embedded per call while indexing. Batches keep peak memory low on
-    # a large manual and carry the upload dialog's indexing progress (U3).
-    retrieval_embed_batch_size: int = 64
+    # Chunks embedded per call while indexing. Batching keeps peak memory low on
+    # a large manual and carries the upload dialog's indexing progress (U3).
+    # 128 measured ~1.4x the throughput of 64 at flat memory (DECISIONS R10).
+    retrieval_embed_batch_size: int = 128
     retrieval_rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # R7
     retrieval_candidate_k: int = 50  # R8, first-pass candidates for the reranker
     retrieval_top_n: int = 5  # R9, chunks returned to the agent
