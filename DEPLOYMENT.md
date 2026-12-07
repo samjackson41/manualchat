@@ -2,25 +2,30 @@
 
 ManualChat runs two ways. Development runs on one machine (see `README.md`).
 Deployment runs a stateless Cloud Run service, with GCS for files, Qdrant Cloud
-for the chunk index, and Secret Manager for the keys.
+for the chunk index, and Secret Manager for the keys. A static export of the
+frontend is published on Firebase Hosting.
 `DEPLOY_RUNBOOK_GCP.md` holds the copy-paste commands.
 
 ## What is deployed
 
-Checked on 2026-12-03 with `gcloud run services describe`, `gcloud storage`
+Checked on 2026-12-06 with `gcloud run services describe`, `gcloud storage`
 and calls to the live API.
 
 | Part | Value |
 |---|---|
 | Project | `manualchat-516620` (number `761625447878`) |
 | Compute | Cloud Run `manualchat-api`, region `us-east1` |
-| Live revision | `manualchat-api-00004-bmg` |
-| URL | `https://manualchat-api-761625447878.us-east1.run.app` |
-| Image | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:v2` |
+| Revision | `manualchat-api-00016-vox`, 100% of traffic, tag `staging` |
+| URL | `https://manualchat-api-jox7caakiq-ue.a.run.app` |
+| Tagged URL | `https://staging---manualchat-api-jox7caakiq-ue.a.run.app` |
+| Image | `us-east1-docker.pkg.dev/manualchat-516620/cloud-run-source-deploy/manualchat-api:sha-c38bd09c…` |
 | Files | `gs://manualchat-data`, `US-EAST1`, uniform bucket-level access on, public access prevention enforced |
-| Search | Qdrant Cloud `us-east4`, cluster `<cluster-id>`, v1.20.3, free tier, at `<QDRANT_URL>` |
+| Search | Qdrant Cloud `us-east4`, v1.20.3, free tier, at `QDRANT_URL` (secret) |
 | Secrets | `openrouter-api-key`, `qdrant-api-key`, `qdrant-url` |
-| Deploy account | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+| Runtime account | `manualchat-deploy@manualchat-516620.iam.gserviceaccount.com` |
+
+The revision carries a `git-commit` label, so the running build can be traced to
+a commit: `gcloud run revisions describe <revision> --format="value(metadata.labels)"`.
 
 The bucket policy grants project-level roles only. Staged import uploads live
 under `imports/`.
@@ -31,16 +36,21 @@ in `AUTH_ALLOWED_EMAILS`. `/health` is open:
 
 ```bash
 curl https://manualchat-api-jox7caakiq-ue.a.run.app/health
-# {"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}
+# {"status":"ok","version":"0.1.0","checks":{"storage":"ok","qdrant":"ok"}}
 ```
 
+`version` comes from `backend/version.py`. `backend/tests/test_version.py`
+fails when it drifts from the repo `VERSION` file. The staging smoke test also
+compares the served version against `VERSION`, so a promote cannot ship a
+different build than the one staging tested.
+
 Live environment variables: `STORAGE_BACKEND=gcs`, `GCS_BUCKET=manualchat-data`,
-`GOOGLE_CLOUD_PROJECT=manualchat-516620`, `QDRANT_URL` (set inline, not from the
-secret), `AUTH_ENABLED=true`, `FIREBASE_PROJECT_ID=manualchat-516620`,
-`AUTH_ALLOWED_EMAILS` (owner's Google email), and `CORS_ORIGINS` (the
-`https://manualchat-516620.web.app` origin, since `backend/config.py` is a
-comma-separated string). Secret references: `OPENROUTER_API_KEY` and
-`QDRANT_API_KEY`.
+`GOOGLE_CLOUD_PROJECT=manualchat-516620`, `AUTH_ENABLED=true`,
+`FIREBASE_PROJECT_ID=manualchat-516620`, `AUTH_ALLOWED_EMAILS` (the two
+allowlisted Google emails), and `CORS_ORIGINS` (a comma-separated string, since
+`backend/config.py` reads it as one; it holds the live origin and the staging
+channel origin). `OPENROUTER_API_KEY`, `QDRANT_API_KEY`, and `QDRANT_URL` come
+from Secret Manager.
 
 ### Loaded data
 
@@ -77,7 +87,7 @@ keyword payload indexes on `manual_id` and `vehicle_id`.
 | Files | GCS (`us-east1`) | Holds the PDF, page text, tables, and records. |
 | Search index | Qdrant Cloud (`us-east4`) | Holds the embedded chunks. |
 | Secrets | Secret Manager | Holds the OpenRouter key, the Qdrant key, and the Qdrant URL. |
-| Frontend | None | The static build is not published. |
+| Frontend | Firebase Hosting (`manualchat-516620.web.app`) | Serves the static export. |
 
 The service is stateless. No manual, vehicle, or index lives in the container.
 `/health` checks GCS and Qdrant.
@@ -230,9 +240,13 @@ and `backend/auth.py` is the sole gate. IAM `roles/run.invoker` is granted to
 | browser | Firebase ID token, allowlisted email | 200 |
 | `gcloud` | identity token (Firebase JWT, not identity token) | 401 (gate rejects) |
 
-CORS is set to the frontend origin only (`CORS_ORIGINS=https://manualchat-516620.web.app`);
-a preflight from that origin gets 200 with the right `access-control-allow-*`
-headers, and any other origin is refused.
+CORS allows the live origin and the staging channel origin, nothing else:
+`CORS_ORIGINS=https://manualchat-516620.web.app,https://manualchat-516620--staging-gtoeff13.web.app`.
+A preflight from either origin gets 200 with the right `access-control-*`
+headers, and any other origin is refused. The staging origin changes whenever
+the preview channel is deleted and recreated, so `deploy-staging` reads the
+channel URL first and puts it in the revision's `CORS_ORIGINS`. A manual deploy
+does not do that step; see [Frontend (deployed)](#frontend-deployed).
 
 ## Frontend (deployed)
 
@@ -241,9 +255,69 @@ The static export is published on Firebase Hosting.
 | Part | Value |
 |---|---|
 | Live URL | `https://manualchat-516620.web.app` |
+| Staging URL | `https://manualchat-516620--staging-gtoeff13.web.app` (preview channel, 30-day expiry) |
 | Config | `frontend/firebase.json` (public `out`, cleanUrls, SPA rewrite, `X-Frame-Options: DENY`) |
+| Build | `next build` with `output: "export"`; `frontend/out` is the artifact |
 | Deploy | `frontend/deploy.sh [--channel CHANNEL]` (default `staging`) |
 | Env | `frontend/.env.example` (all values public-by-design; no secret in the bundle) |
+
+### Environments
+
+| Environment | Frontend | Backend |
+|---|---|---|
+| Production | `https://manualchat-516620.web.app`, channel `live` | 100% traffic on the promoted revision |
+| Staging | `https://manualchat-516620--<suffix>.web.app`, channel `staging` | `--no-traffic --tag staging` revision |
+
+Staging uses a Firebase preview channel, so its URL gets a random suffix and
+expires after 30 days. A push to `main` resets the pointer. Do not hardcode the
+suffix anywhere except `CORS_ORIGINS`, which `deploy-staging` rewrites on each
+run.
+
+### Deploying by hand
+
+`.github/workflows/deploy.yml` runs on a push to `main` and deploys staging
+automatically. It does not run on a feature branch, so to preview a branch,
+build and deploy it yourself:
+
+```bash
+cd frontend
+GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/gcloud/application_default_credentials.json \
+NEXT_PUBLIC_BACKEND_URL=https://manualchat-api-jox7caakiq-ue.a.run.app \
+./deploy.sh --channel staging
+```
+
+`deploy.sh` exports the public `NEXT_PUBLIC_FIREBASE_*` values before it builds,
+and it needs an identity with Firebase Hosting access. Application Default
+Credentials from `gcloud auth application-default login` work.
+
+**Build with those values set.** They are inlined at build time. An export built
+without them has no Firebase config, so the auth bridge never starts, every API
+call goes out anonymous, and the backend answers 401. FastAPI does not attach
+CORS headers to a 401, so the browser reports the 401 as a CORS failure. The app
+looks misconfigured; the cause is a build made without the env. If a staging
+deploy throws CORS errors, check the export first:
+
+```bash
+# Run from the repo root. A match means the Firebase config is inlined.
+grep -rl "AIzaSy" frontend/out/_next/static/chunks/
+```
+
+### CI/CD: staging then manual promotion
+
+`.github/workflows/deploy.yml` builds the backend image and the frontend export
+once, deploys both to staging, tests staging, and stops. A human promotes the
+tested pair to production.
+
+| Step | Trigger | What happens |
+|---|---|---|
+| staging | push to `main`, or `workflow_dispatch` with `target=staging` | New revision at `--no-traffic --tag staging`; Firebase channel `staging` |
+| smoke test | after staging | `/health` must be 200 and `/models` must be 401 without a token; `/health` version must equal `VERSION` |
+| production | `workflow_dispatch` with `target=production` | Traffic moves to the staged revision; channel `staging` cloned to `live`; the commit is tagged `vX.Y.Z` |
+
+Promotion reuses the artifact staging already tested; it does not rebuild. The
+smoke test blocks a promote when staging fails. Auth is Workload Identity
+Federation: GitHub presents an OIDC token, and `gha-deploy` impersonates the
+runtime service account. No service-account key exists.
 
 ## Not done
 
