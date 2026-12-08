@@ -2,13 +2,15 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The repo-root VERSION file is the source of truth; the export bakes it in so
-// a deployed bundle can report what it is without a network call. CI overrides
-// both values with the git SHA it actually built.
-const version = readFileSync(
-  fileURLToPath(new URL("../VERSION", import.meta.url)),
-  "utf8",
-).trim();
+// The repo-root VERSION file is the source of truth, but this build context only
+// holds `frontend/` (Docker copies nothing else), so the bundler reads the copy
+// that scripts/version.py writes into package.json — backend/tests/test_version.py
+// fails if that copy drifts from VERSION. The export bakes it in so a deployed
+// bundle can report what it is without a network call. CI overrides the commit
+// with the git SHA it actually built.
+const version = JSON.parse(
+  readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"),
+).version;
 
 const nextConfig = {
   reactStrictMode: true,
