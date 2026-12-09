@@ -56,10 +56,23 @@ for R in roles/run.admin roles/storage.admin \
     --role "$R" --condition=None
 done
 
+# Large manuals use short-lived GCS URLs. Cloud Run signs these through IAM,
+# without a service-account key. Limit impersonation to the runtime SA itself.
+gcloud iam service-accounts add-iam-policy-binding \
+  manualchat-deploy@$P.iam.gserviceaccount.com \
+  --member serviceAccount:manualchat-deploy@$P.iam.gserviceaccount.com \
+  --role roles/iam.serviceAccountTokenCreator --project $P
+
 gcloud storage buckets create gs://manualchat-data --project $P \
   --location us-east1 --uniform-bucket-level-access
 gcloud storage buckets update gs://manualchat-data \
   --public-access-prevention
+
+# Signed PDF URLs are fetched by the browser. Storage needs CORS as well as the
+# API; permit reads only from the app's live and staging frontend origins.
+gcloud storage buckets update gs://manualchat-data --cors-file=<(
+  printf '%s\n' '[{"origin":["https://manualchat-516620.web.app","https://manualchat-516620--staging-gtoeff13.web.app"],"method":["GET"],"responseHeader":["Content-Length","Content-Type","ETag"],"maxAgeSeconds":3600}]'
+)
 
 gcloud secrets create openrouter-api-key --project $P --replication-policy=automatic
 gcloud secrets create qdrant-api-key     --project $P --replication-policy=automatic

@@ -7,8 +7,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import type { User } from "firebase/auth";
-import { setAuthErrorHandler, setAuthToken } from "@/lib/api";
 import {
+  setAuthErrorHandler,
+  setAuthToken,
+  setTokenRefresher,
+} from "@/lib/api";
+import {
+  firebaseAuth,
   firebaseReady,
   onUserToken,
   signInWithEmailPassword,
@@ -38,6 +43,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setState(user ? "signed-in" : "signed-out");
     });
 
+    // Mint a token per request: the callback above only fires on refresh
+    // boundaries, so a long-lived tab would otherwise keep sending a token that
+    // has quietly expired and every API call would 401.
+    setTokenRefresher(async () => {
+      const user = firebaseAuth().currentUser;
+      return user ? user.getIdToken() : null;
+    });
+
     setAuthErrorHandler((status) => {
       if (status === 401 || status === 403) setState("denied");
     });
@@ -45,6 +58,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return () => {
       unsubscribe();
       setAuthErrorHandler(null);
+      setTokenRefresher(null);
       setAuthToken(null);
     };
   }, []);

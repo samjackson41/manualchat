@@ -37,6 +37,7 @@ env vars case-insensitively, so:
     eval_vehicle_id         <- EVAL_VEHICLE_ID   (the eval manual's vehicle)
     eval_min_pass_rate      <- EVAL_MIN_PASS_RATE
     eval_citation_precision_min <- EVAL_CITATION_PRECISION_MIN
+    viewer_signed_url_seconds <- VIEWER_SIGNED_URL_SECONDS
 """
 
 from functools import lru_cache
@@ -213,6 +214,8 @@ class Settings(BaseSettings):
     # A manual and its pages never change after upload (DECISIONS U1), so the
     # viewer may cache the served bytes for this long, in seconds.
     viewer_cache_max_age_seconds: int = 31536000
+    # Signed links let the browser read an oversize PDF directly from GCS.
+    viewer_signed_url_seconds: int = 900
 
     # --- Chat concurrency guard (memory safety) ---
     # A chat run holds the models, the retrieved passages, and the reply in

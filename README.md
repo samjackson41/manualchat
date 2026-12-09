@@ -172,6 +172,7 @@ OpenRouter request entirely.
 | VEHICLES_DIR | `vehicles` | One `{vehicle_id}/` subdirectory per vehicle profile. In Docker: `/data/vehicles`. |
 | THUMBNAIL_DPI | `150` | The PNG page preview resolution in dots per inch (IMPLEMENTATION Task 5). |
 | VIEWER_CACHE_MAX_AGE_SECONDS | `31536000` | DECISIONS V5. A manual never changes after upload, so the browser can cache the page bytes this long. |
+| VIEWER_SIGNED_URL_SECONDS | `900` | How long the browser can use a direct-GCS link for a PDF over Cloud Run's response-size limit. |
 | INGEST_DO_OCR | `false` | False for MVP, because every manual is born-digital (DECISIONS S2). |
 | INGEST_OCR_MIN_CHARS_PER_PAGE | `50` | DECISIONS D1. A manual needs OCR when its average text per page falls below this count. |
 | INGEST_STRIP_HIDDEN_OCR_LAYER | `true` | DECISIONS D2. Removes an invisible OCR font layer before Docling reads the PDF. |

@@ -73,10 +73,25 @@ export async function loadWholeManualBytes(manualId: string): Promise<Blob> {
   if (!res.ok) {
     throw new Error(`Could not load the manual (${res.status})`);
   }
-  const bytes = await res.blob();
+  // A manual past Cloud Run's 32 MiB body cap cannot come back as PDF bytes, so
+  // the API answers with a short-lived direct-GCS URL instead. Fetching GCS
+  // needs no bearer token and is not the API origin, so it uses plain `fetch`.
+  let bytes: Blob;
+  if (res.headers.get("content-type")?.includes("application/json")) {
+    const { url: signed } = (await res.json()) as { url: string };
+    const direct = await fetch(signed);
+    if (!direct.ok) {
+      throw new Error(`Could not load the manual (${direct.status})`);
+    }
+    bytes = await direct.blob();
+  } else {
+    bytes = await res.blob();
+  }
   if (cache) {
     // A cache write can fail (quota, private mode); the viewer must still work.
-    const store = new Response(bytes, { headers: res.headers });
+    const store = new Response(bytes, {
+      headers: { "Content-Type": "application/pdf" },
+    });
     await cache.put(url, store).catch(() => undefined);
   }
   return bytes;

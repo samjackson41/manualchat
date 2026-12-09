@@ -196,6 +196,11 @@
 
 ## Known problems
 
+- The live frontend did not reproduce the empty manuals list in this session:
+  a signed-in browser was unavailable. The initial-token race is ruled out
+  because `AuthGate` mounts the providers only after Firebase supplies a token.
+- A two-search chat on staging answered correctly but took 77.6 seconds.
+  Single-search turns took 18–30 seconds. This remains a performance issue.
 - DeepSeek `-latest` slugs need the `~` prefix, or OpenRouter returns 400.
   This is recorded in the `README.md` "Deviations" section and in
   `DECISIONS.md`.

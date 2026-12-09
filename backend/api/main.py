@@ -517,6 +517,11 @@ def _slice_etag(manual_id: str, start: int, end: int) -> str:
     return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
 
 
+# Cloud Run terminates a response whose body exceeds 32 MiB. A manual over this
+# size cannot come back through the API, so it is handed out as a signed URL.
+_MAX_RESPONSE_BYTES = 30 * 1024 * 1024
+
+
 def _pdf_etag(manual_id: str) -> str:
     """A strong ETag for the whole stored PDF."""
     size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
@@ -574,8 +579,13 @@ def get_manual_pdf(manual_id: str, request: Request) -> Response:
 
     The viewer shows the full manual on demand, so the reader can read it in
     the app. The bytes are the uploaded ``source.pdf``.
+
+    Cloud Run drops a response body over 32 MiB, which used to surface as a
+    blank 500 on the biggest manual. Above that limit the client gets a
+    short-lived GCS URL instead and downloads from storage directly.
     """
-    if storage.get_manual(manual_id) is None:
+    manual = storage.get_manual(manual_id)
+    if manual is None:
         raise HTTPException(status_code=404, detail="manual not found")
     if not storage.manual_file_exists(manual_id, "source.pdf"):
         raise HTTPException(status_code=404, detail="source.pdf is missing")
@@ -585,6 +595,24 @@ def get_manual_pdf(manual_id: str, request: Request) -> Response:
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
     size, _mtime = storage.manual_file_stat(manual_id, "source.pdf")
+    if size > _MAX_RESPONSE_BYTES:
+        url = storage.source_pdf_url(manual_id)
+        if url is not None:
+            return JSONResponse(
+                {
+                    "url": url,
+                    "size": size,
+                    "expires_in": get_settings().viewer_signed_url_seconds,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "This manual is too large to open in the viewer; "
+                "read it page by page instead."
+            ),
+        )
     headers["Content-Length"] = str(size)
     return StreamingResponse(
         storage.iter_manual_bytes(manual_id, "source.pdf"),

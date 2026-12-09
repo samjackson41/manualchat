@@ -227,6 +227,37 @@ def read_staged_bytes(object_name: str) -> bytes:
     return _gcs().bucket(get_settings().gcs_bucket).blob(object_name).download_as_bytes()
 
 
+def source_pdf_url(manual_id: str) -> str | None:
+    """A short-lived direct-GCS URL for a manual's `source.pdf`, or None."""
+    return signed_read_url(_manual_key(manual_id, "source.pdf"))
+
+
+def signed_read_url(object_name: str) -> str | None:
+    """Sign through IAM so Cloud Run needs no service-account private key."""
+    settings = get_settings()
+    if settings.storage_backend != "gcs" or not settings.gcs_bucket:
+        return None
+    try:
+        from google.auth import compute_engine
+        from google.auth.transport.requests import Request
+
+        client = _gcs()
+        credentials = client._credentials
+        if not isinstance(credentials, compute_engine.Credentials):
+            return None
+        request = Request()
+        credentials.refresh(request)
+        return client.bucket(settings.gcs_bucket).blob(object_name).generate_signed_url(
+            version="v4",
+            expiration=settings.viewer_signed_url_seconds,
+            method="GET",
+            service_account_email=credentials.service_account_email,
+            access_token=credentials.token,
+        )
+    except Exception:  # The API turns an unavailable signer into a readable 413.
+        return None
+
+
 def delete_staged(object_name: str) -> None:
     _gcs().bucket(get_settings().gcs_bucket).blob(object_name).delete()
 
@@ -327,6 +358,7 @@ def store_manual(
         source_filename=source_filename,
         content_hash=content_hash,
         status="processing",
+        source_bytes=len(source_pdf),
     )
     _write_manual(manual)
     return manual
@@ -394,9 +426,17 @@ def get_manual(manual_id: str) -> Manual | None:
     if not manual_file_exists(manual_id, "manual.json"):
         return None
     try:
-        return Manual.model_validate_json(read_manual_text(manual_id, "manual.json"))
+        manual = Manual.model_validate_json(read_manual_text(manual_id, "manual.json"))
     except (ValidationError, json.JSONDecodeError):
         return None
+    if not manual.source_bytes:
+        # Records written before `source_bytes` existed carry no size. Read it
+        # from the stored PDF so the viewer can still pick the right fetch path.
+        try:
+            manual.source_bytes, _ = manual_file_stat(manual_id, "source.pdf")
+        except FileNotFoundError:
+            pass
+    return manual
 
 
 def delete_manual(manual_id: str) -> bool:
