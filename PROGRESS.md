@@ -196,9 +196,11 @@
 
 ## Known problems
 
-- The live frontend did not reproduce the empty manuals list in this session:
-  a signed-in browser was unavailable. The initial-token race is ruled out
-  because `AuthGate` mounts the providers only after Firebase supplies a token.
+- Signed-in browser tests on staging and live now list all three ready manuals
+  for Johnson Outboard. The large 375-page manual renders through an IAM-signed
+  Cloud Storage URL, and live chat returns a cited answer without browser errors.
+  The backend is revision `00038-kuf`. A fresh profile still selects Demo by
+  default; that vehicle has no manuals.
 - A two-search chat on staging answered correctly but took 77.6 seconds.
   Single-search turns took 18–30 seconds. This remains a performance issue.
 - DeepSeek `-latest` slugs need the `~` prefix, or OpenRouter returns 400.
