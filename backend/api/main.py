@@ -707,16 +707,27 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     def event_stream():
         parts: list[str] = []
+        settings = get_settings()
         try:
             # Held for the whole run, so a queued chat cannot overlap another
             # one's peak and OOM the instance (see `chat_max_concurrency`).
-            with _chat_slots:
+            acquired = _chat_slots.acquire(timeout=settings.chat_queue_wait_seconds)
+            if not acquired:
+                busy = {
+                    "type": "error",
+                    "message": "The assistant is busy. Please try again in a moment.",
+                }
+                yield f"data: {json.dumps(busy)}\n\n"
+                return
+            try:
                 for chunk in graph.stream(initial_state, stream_mode="custom"):
                     if not isinstance(chunk, dict):
                         continue
                     if chunk.get("type") == "token":
                         parts.append(chunk["content"])
                     yield f"data: {json.dumps(chunk)}\n\n"
+            finally:
+                _chat_slots.release()
             done = {"type": "done", "content": "".join(parts), "model": model}
             yield f"data: {json.dumps(done)}\n\n"
         except LLMError as exc:

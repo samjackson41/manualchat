@@ -219,8 +219,10 @@ class Settings(BaseSettings):
     # memory; measured peaks sit near 700 MiB on the 1 GiB instance. Cloud Run's
     # concurrency cap counts requests, not memory, so without a gate a second
     # simultaneous chat can push the instance into OOM and kill *both* streams.
-    # Requests over the cap queue on `acquire()` instead of failing.
+    # Requests over the cap wait for a free slot, then fail as "busy" instead of
+    # holding the connection open until Cloud Run's request timeout.
     chat_max_concurrency: int = 1
+    chat_queue_wait_seconds: int = 30
 
     # --- Ingestion pipeline (DECISIONS D1-D3, D12; IMPLEMENTATION Task 1) ---
     # OCR is off for MVP because every manual is born-digital (DECISIONS S2).
