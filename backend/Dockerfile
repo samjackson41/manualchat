@@ -32,6 +32,16 @@ RUN /app/.venv/bin/python -c \
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
+# Keep the resident set near the 1 GiB instance limit. glibc sizes one malloc
+# arena per thread by default, and torch spawns a thread per visible CPU; on a
+# small instance those arenas alone cost ~100 MiB that the app never uses.
+# Pinning the thread counts makes the peak predictable under Cloud Run's
+# memory accounting, which counts a little higher than `docker stats`.
+ENV MALLOC_ARENA_MAX=2 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1
+
 # The package source (the build context is `backend/`).
 COPY . ./backend
 

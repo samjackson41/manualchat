@@ -214,6 +214,14 @@ class Settings(BaseSettings):
     # viewer may cache the served bytes for this long, in seconds.
     viewer_cache_max_age_seconds: int = 31536000
 
+    # --- Chat concurrency guard (memory safety) ---
+    # A chat run holds the models, the retrieved passages, and the reply in
+    # memory; measured peaks sit near 700 MiB on the 1 GiB instance. Cloud Run's
+    # concurrency cap counts requests, not memory, so without a gate a second
+    # simultaneous chat can push the instance into OOM and kill *both* streams.
+    # Requests over the cap queue on `acquire()` instead of failing.
+    chat_max_concurrency: int = 1
+
     # --- Ingestion pipeline (DECISIONS D1-D3, D12; IMPLEMENTATION Task 1) ---
     # OCR is off for MVP because every manual is born-digital (DECISIONS S2).
     ingest_do_ocr: bool = False

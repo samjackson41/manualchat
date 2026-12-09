@@ -9,6 +9,8 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
+import threading
 import time
 import uuid
 import zipfile
@@ -62,6 +64,12 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="ManualChat API", version=APP_VERSION, lifespan=lifespan)
+
+logger = logging.getLogger(__name__)
+
+# Caps chat runs in flight per instance. `/chat/stream` runs the graph in a
+# worker thread, so this is a thread gate, not an asyncio primitive.
+_chat_slots = threading.BoundedSemaphore(get_settings().chat_max_concurrency)
 
 # Where a client stages an oversized import zip before naming it in
 # POST /manuals/import. Kept out of the `manuals/` namespace on purpose.
@@ -700,16 +708,32 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
     def event_stream():
         parts: list[str] = []
         try:
-            for chunk in graph.stream(initial_state, stream_mode="custom"):
-                if not isinstance(chunk, dict):
-                    continue
-                if chunk.get("type") == "token":
-                    parts.append(chunk["content"])
-                yield f"data: {json.dumps(chunk)}\n\n"
+            # Held for the whole run, so a queued chat cannot overlap another
+            # one's peak and OOM the instance (see `chat_max_concurrency`).
+            with _chat_slots:
+                for chunk in graph.stream(initial_state, stream_mode="custom"):
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("type") == "token":
+                        parts.append(chunk["content"])
+                    yield f"data: {json.dumps(chunk)}\n\n"
             done = {"type": "done", "content": "".join(parts), "model": model}
             yield f"data: {json.dumps(done)}\n\n"
         except LLMError as exc:
             err = {"type": "error", "message": str(exc)}
             yield f"data: {json.dumps(err)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - a stream must end with a reason
+            # Without this the response just stops after the last tool event and
+            # the browser hangs on an answer that never arrives. Log the
+            # traceback; hand the client a message it can show.
+            logger.exception("chat stream failed")
+            err = {"type": "error", "message": f"chat failed: {exc}"}
+            yield f"data: {json.dumps(err)}\n\n"
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        # Present even when `event_stream` yields bytes straight away, so the
+        # browser does not treat the idle queue time as a dead connection.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
