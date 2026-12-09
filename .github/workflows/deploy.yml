@@ -241,6 +241,8 @@ jobs:
             --no-traffic \
             --tag staging \
             --allow-unauthenticated \
+            --memory 2Gi \
+            --concurrency 8 \
             --labels "git-commit=${GITHUB_SHA}" \
             --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=${CORS}" \
             --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
