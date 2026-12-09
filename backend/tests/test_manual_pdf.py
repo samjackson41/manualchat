@@ -73,3 +73,26 @@ def test_whole_pdf_is_cacheable():
     assert resp.status_code == 200
     assert "immutable" in resp.headers["cache-control"]
     assert resp.headers["etag"]
+
+
+def test_whole_pdf_streams_with_content_length():
+    """The route streams the stored bytes and declares their size up front."""
+    pages = [f"page {i}" for i in range(40)]
+    manual_id = _store_manual(pages)
+    expected = storage.read_manual_bytes(manual_id, "source.pdf")
+    client = TestClient(app)
+
+    resp = client.get(f"/manuals/{manual_id}/pdf")
+    assert resp.status_code == 200
+    assert resp.headers["content-length"] == str(len(expected))
+    assert resp.content == expected
+
+
+def test_iter_manual_bytes_yields_in_chunks():
+    """The reader pages the file through a small buffer instead of one blob."""
+    manual_id = _store_manual(["a" * 4000])
+    source = storage.read_manual_bytes(manual_id, "source.pdf")
+
+    chunks = list(storage.iter_manual_bytes(manual_id, "source.pdf", chunk_size=64))
+    assert len(chunks) > 1
+    assert b"".join(chunks) == source

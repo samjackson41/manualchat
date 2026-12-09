@@ -576,8 +576,10 @@ def get_manual_pdf(manual_id: str, request: Request) -> Response:
     headers = _viewer_cache_headers(etag)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
-    return Response(
-        content=storage.read_manual_bytes(manual_id, "source.pdf"),
+    size, _mtime = storage.manual_file_stat(manual_id, "source.pdf")
+    headers["Content-Length"] = str(size)
+    return StreamingResponse(
+        storage.iter_manual_bytes(manual_id, "source.pdf"),
         media_type="application/pdf",
         headers=headers,
     )

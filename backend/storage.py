@@ -17,7 +17,7 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Protocol
+from typing import Iterator, Protocol
 
 from pydantic import ValidationError
 
@@ -256,6 +256,44 @@ def manual_file_exists(manual_id: str, name: str) -> bool:
 
 def manual_file_stat(manual_id: str, name: str) -> tuple[int, int]:
     return _backend().stat(_manual_key(manual_id, name))
+
+
+def iter_manual_bytes(
+    manual_id: str, name: str, chunk_size: int = 1024 * 1024
+) -> Iterator[bytes]:
+    """Yield a stored manual file in chunks so a large PDF never sits whole in memory.
+
+    A 63 MiB ``source.pdf`` read with ``read_bytes`` lands on the heap beside the
+    warm models and can exhaust a small instance. These readers pull one chunk
+    at a time instead; the GCS reader range-fetches with its own retrying client.
+    """
+    settings = get_settings()
+    if settings.storage_backend == "gcs":
+        if not settings.gcs_bucket:
+            raise RuntimeError("GCS_BUCKET must be set when STORAGE_BACKEND=gcs")
+        yield from _gcs_stream_chunks(
+            settings.gcs_bucket, _manual_key(manual_id, name), chunk_size
+        )
+    else:
+        path = manuals_root() / manual_id / name
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+
+
+def _gcs_stream_chunks(bucket: str, key: str, chunk_size: int) -> Iterator[bytes]:
+    blob = _gcs().bucket(bucket).blob(key)
+    if not blob.exists():
+        raise FileNotFoundError(key)
+    total = blob.size or 0
+    offset = 0
+    while offset < total:
+        end = min(offset + chunk_size, total) - 1
+        yield blob.download_as_bytes(start=offset, end=end)
+        offset = end + 1
 
 
 def page_text_name(page_number: int) -> str:
