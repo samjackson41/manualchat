@@ -259,7 +259,7 @@ def manual_file_stat(manual_id: str, name: str) -> tuple[int, int]:
 
 
 def iter_manual_bytes(
-    manual_id: str, name: str, chunk_size: int = 1024 * 1024
+    manual_id: str, name: str, chunk_size: int = 4 * 1024 * 1024
 ) -> Iterator[bytes]:
     """Yield a stored manual file in chunks so a large PDF never sits whole in memory.
 
@@ -285,9 +285,15 @@ def iter_manual_bytes(
 
 
 def _gcs_stream_chunks(bucket: str, key: str, chunk_size: int) -> Iterator[bytes]:
+    from google.api_core.exceptions import NotFound
+
     blob = _gcs().bucket(bucket).blob(key)
-    if not blob.exists():
-        raise FileNotFoundError(key)
+    # `exists()` leaves `blob.size` as None, which would make the range loop
+    # below yield nothing while the response still promised a Content-Length.
+    try:
+        blob.reload()
+    except NotFound:
+        raise FileNotFoundError(key) from None
     total = blob.size or 0
     offset = 0
     while offset < total:

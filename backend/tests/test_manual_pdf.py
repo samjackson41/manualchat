@@ -96,3 +96,31 @@ def test_iter_manual_bytes_yields_in_chunks():
     chunks = list(storage.iter_manual_bytes(manual_id, "source.pdf", chunk_size=64))
     assert len(chunks) > 1
     assert b"".join(chunks) == source
+
+
+class _FakeBlob:
+    """A GCS blob whose metadata only appears after `reload()`, like the real one."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self.size = None
+
+    def reload(self) -> None:
+        self.size = len(self._data)
+
+    def download_as_bytes(self, start: int, end: int) -> bytes:
+        return self._data[start : end + 1]
+
+
+def test_gcs_stream_reloads_size_before_ranging(monkeypatch):
+    """`exists()` leaves size None, so the reader must reload or it streams nothing."""
+    data = b"%PDF-1.4 " + b"x" * 9000
+    blob = _FakeBlob(data)
+    bucket = type("B", (), {"blob": lambda self, key: blob})()
+    client = type("C", (), {"bucket": lambda self, name: bucket})()
+
+    monkeypatch.setattr(storage, "_gcs_client", client)
+    chunks = list(storage._gcs_stream_chunks("bucket", "key", chunk_size=1024))
+
+    assert b"".join(chunks) == data
+    assert len(chunks) > 1
