@@ -128,7 +128,7 @@ gcloud run deploy manualchat-api \
   --timeout 300 \
   --service-account manualchat-deploy@$P.iam.gserviceaccount.com \
   --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \
-  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,AUTH_ENABLED=true,FIREBASE_PROJECT_ID=$P,AUTH_ALLOWED_EMAILS=sfjax4102@gmail.com,sfjaxspam@gmail.com,CORS_ORIGINS=https://manualchat-516620.web.app" \
+  --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=manualchat-data,GOOGLE_CLOUD_PROJECT=$P,AUTH_ENABLED=true,FIREBASE_PROJECT_ID=$P,AUTH_ALLOWED_EMAILS=sfjax4102@gmail.com,sfjaxspam@gmail.com,manualchat-test@manualchat-516620.iam.gserviceaccount.com,CORS_ORIGINS=https://manualchat-516620.web.app" \
   --allow-unauthenticated \
   --project $P
 ```
@@ -479,6 +479,13 @@ curl -X POST "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=<web
 
 Keep it that way. Re-enabling email sign-up would let anyone mint a user; the
 email allowlist still denies them the API, but the project pays the quota.
+
+For repeatable signed-in tests, the admin-created account
+`manualchat-test@manualchat-516620.iam.gserviceaccount.com` uses Firebase
+email/password auth, not Google sign-in. Its password belongs only in a secret
+store. Create or reset it with the Firebase Admin SDK, and include this email
+in `AUTH_ALLOWED_EMAILS` on staging. Add it to production only when production
+UI testing is required. Disable or delete the account when testing is finished.
 
 Do not add an HTTP referrer restriction to the key without also allowing
 `manualchat-516620.firebaseapp.com` and the `<project>.web.app` /

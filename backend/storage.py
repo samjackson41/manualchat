@@ -13,6 +13,7 @@ on the ``gcs`` backend, which never runs ingest.
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -23,6 +24,8 @@ from pydantic import ValidationError
 
 from backend.config import get_settings
 from backend.schemas import Manual, Vehicle
+
+logger = logging.getLogger(__name__)
 
 
 class StorageBackend(Protocol):
@@ -238,23 +241,31 @@ def signed_read_url(object_name: str) -> str | None:
     if settings.storage_backend != "gcs" or not settings.gcs_bucket:
         return None
     try:
-        from google.auth import compute_engine
+        from google.auth import default
+        from google.auth.compute_engine import _metadata as metadata
         from google.auth.transport.requests import Request
 
         client = _gcs()
-        credentials = client._credentials
-        if not isinstance(credentials, compute_engine.Credentials):
-            return None
         request = Request()
+        # Use the metadata server for the attached identity. The storage
+        # client's internal credentials are not a stable public interface.
+        credentials, _ = default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+            request=request,
+        )
         credentials.refresh(request)
+        # google-auth's metadata credentials use the placeholder "default" even
+        # when Cloud Run has a custom identity. IAM needs the actual email.
+        email = metadata.get(request, "instance/service-accounts/default/email")
         return client.bucket(settings.gcs_bucket).blob(object_name).generate_signed_url(
             version="v4",
             expiration=settings.viewer_signed_url_seconds,
             method="GET",
-            service_account_email=credentials.service_account_email,
+            service_account_email=email,
             access_token=credentials.token,
         )
-    except Exception:  # The API turns an unavailable signer into a readable 413.
+    except Exception as exc:  # The API turns an unavailable signer into a readable 413.
+        logger.warning("Could not sign manual download URL: %s", exc)
         return None
 
 

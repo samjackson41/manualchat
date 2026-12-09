@@ -207,7 +207,7 @@ jobs:
           SERVICE: ${{ vars.GCP_RUN_SERVICE }}
           RUN_SA: ${{ vars.GCP_RUN_SA }}
           IMAGE: ${{ needs.build-backend.outputs.image }}
-          ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com
+          ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com,manualchat-test@manualchat-516620.iam.gserviceaccount.com
         run: |
           set -euo pipefail
           # A preview channel gets a random suffix (...--staging-gtoeff13), so the

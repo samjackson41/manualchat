@@ -173,13 +173,20 @@ def test_source_bytes_is_recorded_on_upload():
 def test_signed_url_uses_iam_with_compute_credentials(monkeypatch):
     """Cloud Run signs through IAM rather than a nonexistent private key."""
     from google.auth import compute_engine
-
+    from google.auth.compute_engine import _metadata as metadata
     monkeypatch.setenv("STORAGE_BACKEND", "gcs")
     monkeypatch.setenv("GCS_BUCKET", "manuals-test")
     monkeypatch.setenv("VIEWER_SIGNED_URL_SECONDS", "600")
     get_settings.cache_clear()
-    credentials = compute_engine.Credentials(
-        service_account_email="runtime@test.iam.gserviceaccount.com"
+    credentials = compute_engine.Credentials()
+    monkeypatch.setattr(
+        "google.auth.default",
+        lambda **kwargs: (credentials, "test-project"),
+    )
+    monkeypatch.setattr(
+        metadata,
+        "get",
+        lambda request, path: "runtime@test.iam.gserviceaccount.com",
     )
     monkeypatch.setattr(
         credentials,
