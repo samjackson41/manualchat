@@ -24,7 +24,7 @@ jobs:
         run: uv sync --frozen --all-groups
 
       - name: Syntax check
-        run: uv run python -m compileall -q agent api config.py llm.py __init__.py
+        run: uv run python -m compileall -q -x '\.venv' .
 
       - name: Run tests
         run: uv run pytest

@@ -1,5 +1,8 @@
 <!-- Write this description in plain English per the Simple English skill. -->
 
+<!-- Start with the title and the first sentence. Do not open with an
+     AI-agent disclosure or attribution line. -->
+
 ## Summary
 
 <!-- One or two sentences. Say what changed and why. -->
