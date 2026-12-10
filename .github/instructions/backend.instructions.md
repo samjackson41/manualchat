@@ -18,4 +18,4 @@ applyTo: "**/backend/**"
   `manualchat.wiki` repo, checked out next to this one as `../manualchat.wiki/`,
   and the page file is `../manualchat.wiki/Home.md`.
 - Before you finish, run:
-  `cd backend && uv run python -m compileall -q . && uv run pytest`
+  `cd backend && uv run python -m compileall -q -x '\.venv' . && uv run pytest`
