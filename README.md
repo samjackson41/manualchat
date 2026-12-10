@@ -277,7 +277,8 @@ The agent files all live in this repo, so the `applyTo` globs are relative to
 the repo root and read `**/backend/**`, `**/frontend/**`, and `**/*.md`:
 
 - `AGENTS.md`: the project rules for the coding agent.
-- `.github/copilot-instructions.md`: the same project rules for Copilot.
+- `.github/copilot-instructions.md`: points Copilot at `AGENTS.md`, with two
+  Copilot-specific tips.
 - `.github/instructions/`: targeted rules for `**/backend/**`,
   `**/frontend/**`, and `**/*.md`.
 - `.github/workflows/ci.yml` and `.github/PULL_REQUEST_TEMPLATE.md`: GitHub

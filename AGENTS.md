@@ -31,13 +31,6 @@ read or print a secret, key, token, or `.env` file. Work only inside this repo.
   or the wiki.
 - Write docs and pull request descriptions in plain English.
 - Update `PROGRESS.md` at the end of each session.
-- Keep the graph-shape wiki page current. When a change touches the LangGraph
-  graph, an agent tool, or the graph state (`backend/agent/graph.py`,
-  `backend/tools.py`), update the Mermaid diagram and tables on the wiki `Home`
-  page as part of that change. The wiki is a separate repo, checked out next to
-  this one as `../manualchat.wiki/`, and the page file is
-  `../manualchat.wiki/Home.md`
-  (rendered at https://github.com/samjackson41/manualchat/wiki/Home).
 - Do each change on its own branch, in its own worktree, and close the worktree
   when its pull request merges. See `CONTRIBUTING.md`.
 

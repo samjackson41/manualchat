@@ -127,7 +127,7 @@ because the ingest tests import Docling:
 ```bash
 cd backend
 uv sync --frozen --group ingest --group dev
-uv run --no-sync pytest -q     # 145 passed, 1 deselected
+uv run --no-sync pytest -q     # 160 passed, 1 deselected
 ```
 
 ## Secrets
