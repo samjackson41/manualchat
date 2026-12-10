@@ -36,6 +36,10 @@
 
 ## What is left
 
+- Chat history across devices: history lives only in the browser
+  `localStorage`, scoped per vehicle. A signed-in user on a second device, or
+  after clearing browser data, starts empty. Persist threads on the backend and
+  load them per signed-in user.
 - Retrieval tuning: the eval scores one chunk-size and overlap setting. Sweep
   the values against the eval.
 - Online ingest: ingest stays local (DEPLOYMENT M3).
