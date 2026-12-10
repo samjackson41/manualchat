@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """On-demand end-to-end smoke test for a deployed ManualChat.
 
-Proves the deployed app actually works, not just that it is up. Four checks:
+Proves the deployed app actually works, not just that it is up. Five checks:
 
   A1  GET /health is 200, reports status ok, and its version matches VERSION.
   A2  GET /manuals and GET /vehicles succeed with a Firebase token, and at
       least one manual is ready with chunks (auth, GCS, and Qdrant data intact).
+  A3  GET /manuals/{id}/pdf answers the way the viewer needs: a small manual
+      streams PDF bytes, and one past Cloud Run's 32 MiB body cap returns a
+      JSON signed URL (the large-PDF path). Free; no LLM.
   B   POST /chat answers "What is the spark plug gap?" with the documented
       value "0.030" and "Page 31" (graph + retrieval + OpenRouter + grounding).
   C   Quality regression: POST /chat answers a second, multi-tool question
@@ -32,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -52,6 +56,18 @@ class SmokeError(RuntimeError):
 
 def _request(method: str, url: str, *, token: str | None = None,
              body: dict | None = None, timeout: float = 120.0) -> tuple[int, dict | list | str]:
+    status, _, raw = _request_raw(method, url, token=token, body=body, timeout=timeout)
+    return status, _parse(raw)
+
+
+def _request_raw(method: str, url: str, *, token: str | None = None,
+                 body: dict | None = None, timeout: float = 120.0
+                 ) -> tuple[int, dict[str, str], bytes]:
+    """Like ``_request`` but returns ``(status, headers, body)`` untouched.
+
+    The viewer check needs the response Content-Type and a byte count, which a
+    parsed body would hide.
+    """
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"}
     if token:
@@ -59,19 +75,18 @@ def _request(method: str, url: str, *, token: str | None = None,
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode()
-            return resp.status, _parse(raw)
+            return resp.status, dict(resp.headers), resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, _parse(exc.read().decode(errors="replace"))
+        return exc.code, dict(exc.headers), exc.read()
     except urllib.error.URLError as exc:
         raise SmokeError(f"{method} {url} unreachable: {exc.reason}") from exc
 
 
-def _parse(raw: str):
+def _parse(raw: str | bytes):
     try:
         return json.loads(raw)
-    except json.JSONDecodeError:
-        return raw
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return raw.decode(errors="replace") if isinstance(raw, bytes) else raw
 
 
 def sign_in(api_key: str, token: str | None) -> str:
@@ -106,7 +121,7 @@ def check_health(base: str, want_version: str | None) -> None:
         raise SmokeError(f"/health version {body.get('version')!r} != VERSION {want_version!r}")
 
 
-def check_data(base: str, token: str) -> str:
+def check_data(base: str, token: str) -> tuple[str, list[dict]]:
     status, manuals = _request("GET", f"{base}/manuals", token=token)
     if status != 200 or not isinstance(manuals, list):
         raise SmokeError(f"/manuals returned {status}: {manuals}")
@@ -119,7 +134,60 @@ def check_data(base: str, token: str) -> str:
     # Search the vehicle that owns the richest ready manual; the spark-plug
     # answer lives in the largest manual and a query filters by vehicle.
     best = max(ready, key=lambda m: m.get("chunk_count", 0))
-    return best.get("vehicle_id", "")
+    return best.get("vehicle_id", ""), ready
+
+
+# Cloud Run drops a response body over 32 MiB; the API hands one back as a
+# signed URL at 30 MiB. A manual over the cap must answer with JSON, and one
+# under it must stream the bytes, or the viewer breaks either way.
+_MAX_RESPONSE_BYTES = 30 * 1024 * 1024
+
+
+def check_viewer(base: str, token: str, ready: list[dict]) -> str:
+    """Prove the viewer's PDF path: signed URL above the cap, bytes below it."""
+    if not any(m.get("source_bytes") for m in ready):
+        raise SmokeError(
+            "/manuals carries no source_bytes, so the viewer size gate cannot be "
+            "checked; the deployment predates the large-PDF change"
+        )
+    small = [m for m in ready if 0 < m.get("source_bytes", 0) <= _MAX_RESPONSE_BYTES]
+    large = [m for m in ready if m.get("source_bytes", 0) > _MAX_RESPONSE_BYTES]
+    if not small:
+        raise SmokeError("no manual under the 30 MiB cap to test the streamed PDF path")
+
+    manual_id = small[0]["manual_id"]
+    status, headers, body = _request_raw("GET", f"{base}/manuals/{manual_id}/pdf", token=token)
+    ctype = headers.get("Content-Type") or headers.get("content-type") or ""
+    if status != 200 or "application/pdf" not in ctype:
+        raise SmokeError(f"/manuals/{manual_id}/pdf returned {status} {ctype!r}: {body[:200]!r}")
+    if not body.startswith(b"%PDF"):
+        raise SmokeError(f"/manuals/{manual_id}/pdf is not a PDF: {body[:8]!r}")
+    if len(body) != small[0].get("source_bytes"):
+        raise SmokeError(
+            f"/manuals/{manual_id}/pdf is {len(body)} bytes, "
+            f"source_bytes says {small[0].get('source_bytes')}"
+        )
+    streamed = len(body)
+
+    if not large:
+        return f"{small[0]['display_name']} streams {streamed} bytes; no manual over the cap here"
+
+    big = large[0]
+    status, headers, body = _request_raw("GET", f"{base}/manuals/{big['manual_id']}/pdf", token=token)
+    ctype = headers.get("Content-Type") or headers.get("content-type") or ""
+    if status != 200 or "application/json" not in ctype:
+        raise SmokeError(
+            f"large manual /pdf returned {status} {ctype!r}, expected a signed URL: {body[:200]!r}"
+        )
+    payload = _parse(body)
+    if not isinstance(payload, dict) or not payload.get("url"):
+        raise SmokeError(f"large manual /pdf JSON has no url: {payload!r}")
+    if payload.get("size") != big["source_bytes"]:
+        raise SmokeError(f"large manual /pdf size {payload.get('size')} != source_bytes {big['source_bytes']}")
+    return (
+        f"{small[0]['display_name']} streams {streamed} bytes; "
+        f"{big['display_name']} → signed URL ({payload.get('size')} bytes)"
+    )
 
 
 def chat(base: str, token: str, query: str, model: str, vehicle_id: str,
@@ -128,8 +196,8 @@ def chat(base: str, token: str, query: str, model: str, vehicle_id: str,
     if vehicle_id:
         body["vehicle_id"] = vehicle_id
     # A 503 means Cloud Run killed the instance mid-request (a restart or a
-    # roll). One retry lands on the fresh instance; a real OOM fails again and
-    # still reports, so a genuine failure is never hidden.
+    # roll). One retry lands on a fresh instance, so a transient restart does
+    # not fail the run; a real out-of-memory fails again and still reports.
     attempt = 0
     while True:
         status, payload = _request("POST", f"{base}/chat", token=token, body=body, timeout=timeout)
@@ -170,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal failures
         try:
             detail = fn()
-            print(f"PASS  {name}" + (f"  ({detail})" if detail else ""))
+            note = f"  ({detail})" if isinstance(detail, str) and detail else ""
+            print(f"PASS  {name}{note}")
             return detail
         except SmokeError as exc:
             failures += 1
@@ -181,8 +250,15 @@ def main(argv: list[str] | None = None) -> int:
     run("health + version", lambda: check_health(base, expected_version(args.expected_version)))
 
     token = sign_in(args.api_key, os.environ.get("SMOKE_ID_TOKEN"))
-    vehicle_id = args.vehicle_id or run("manuals + vehicles", lambda: check_data(base, token)) or ""
-    print(f"      vehicle={vehicle_id or '<none>'}")
+    data = run("manuals + vehicles", lambda: check_data(base, token))
+    if data is None:
+        print("-> FAILED (the viewer and chat checks need /manuals)")
+        return 1
+    vehicle_id = args.vehicle_id or data[0]
+    ready = data[1]
+    print(f"      vehicle={vehicle_id or '<none>'}  ready manuals={len(ready)}")
+
+    run("viewer: pdf path", lambda: check_viewer(base, token, ready))
 
     run("chat: spark plug gap", lambda: _spark_plug(base, token, args.model, vehicle_id, args.timeout))
     if not args.skip_quality:
@@ -193,7 +269,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 SPARK_PLUG_QUERY = "What is the spark plug gap?"
-SPARK_PLUG_EXPECT = ("0.030", "Page 31")
+SPARK_PLUG_VALUE = "0.030"
+# The service manual repeats the same plug table on pages 31, 49, and 101, and
+# the model cites any of them run to run. Grounding means a page from that set,
+# not one exact page, or the check fails on a correct answer.
+SPARK_PLUG_PAGES = {"31", "49", "101"}
 # A second, multi-tool question. It catches a quality regression and the
 # memory-pressure crash, because it calls search_manual more than once.
 QUALITY_QUERY = "how do you change the impeller"
@@ -202,17 +282,21 @@ QUALITY_MIN_CHARS = 60
 
 def _spark_plug(base: str, token: str, model: str, vehicle_id: str, timeout: float) -> str:
     reply = chat(base, token, SPARK_PLUG_QUERY, model, vehicle_id, timeout)
-    for needle in SPARK_PLUG_EXPECT:
-        if needle not in reply:
-            raise SmokeError(f"reply missing {needle!r}: {reply[:200]}")
-    return "0.030 in. on Page 31"
+    if SPARK_PLUG_VALUE not in reply:
+        raise SmokeError(f"reply missing {SPARK_PLUG_VALUE!r}: {reply[:200]}")
+    cited = re.findall(r"page\s+(\d+)", reply, re.IGNORECASE)
+    if not SPARK_PLUG_PAGES.intersection(cited):
+        raise SmokeError(
+            f"reply cites no grounding page {sorted(SPARK_PLUG_PAGES)}: {reply[:200]}"
+        )
+    return f"{SPARK_PLUG_VALUE} in., cited page {sorted(SPARK_PLUG_PAGES.intersection(cited))[0]}"
 
 
 def _quality_regression(base: str, token: str, model: str, vehicle_id: str, timeout: float) -> str:
     reply = chat(base, token, QUALITY_QUERY, model, vehicle_id, timeout)
     if len(reply) < QUALITY_MIN_CHARS:
         raise SmokeError(f"answer too short ({len(reply)} < {QUALITY_MIN_CHARS} chars): {reply[:200]}")
-    if "page" not in reply.lower():
+    if not re.search(r"page\s+\d+", reply, re.IGNORECASE):
         raise SmokeError(f"answer cites no page: {reply[:200]}")
     return f"{len(reply)} chars, cites a page"
 

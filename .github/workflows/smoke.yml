@@ -7,7 +7,12 @@ name: E2E smoke (on demand)
 #
 # Cost: two flash chat calls, well under US$0.01 per run. Pass skip_quality to
 # run only the spark-plug call and roughly halve that. The second call is the
-# quality regression: a multi-tool question that must answer with a page.
+# quality regression: a multi-tool question that must answer with a page. It is
+# the check that catches the chat memory regression the performance work fixed.
+#
+# The viewer check is free and always runs: a manual past Cloud Run's 32 MiB
+# body cap must answer with a signed storage URL, and a smaller one must stream
+# PDF bytes. That is the large-PDF path the same work added.
 #
 # Auth: the deployment gates every route except /health. The job signs in as a
 # dedicated email/password Firebase smoke account (SMOKE_EMAIL + SMOKE_PASSWORD
