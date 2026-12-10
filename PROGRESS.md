@@ -34,6 +34,16 @@
 - Tracing: LangSmith records each OpenRouter call when `LANGSMITH_TRACING=true`
   and `LANGSMITH_API_KEY` are set.
 
+- Deployed-app smoke test: `scripts/smoke.py` runs on demand (`make smoke`, or
+  the *E2E smoke (on demand)* workflow). It checks health and version, reads
+  `/manuals` and `/vehicles` with a Firebase token, checks the viewer PDF path
+  (a small manual streams bytes, one over 30 MiB returns a signed storage URL),
+  then asks the spark-plug question and asserts `0.030` on a grounding page,
+  then runs a quality regression: a second, multi-tool question that must answer
+  with a page and not crash. It signs in as the dedicated
+  `manualchat-smoke@example.com` account (DECISIONS T5, T6). Verified against
+  the deployed revision `00038-kuf` on 2026-12-09: every check passed.
+
 ## What is left
 
 - Chat history across devices: history lives only in the browser
@@ -60,6 +70,14 @@
 
 - Chat latency is high. On staging a two-search turn took about 78 seconds, and
   a single-search turn takes 18 to 30 seconds.
+- Chat memory overran the 1 GiB Cloud Run limit. The smoke test reproduced it
+  on staging (revision `manualchat-api-00022-xik`, commit `42cff79`): asking on
+  the 1789-chunk manual logged `Memory limit of 1024 MiB exceeded` at 1042-1113
+  MiB, and the two-search quality question died every run. The service now runs
+  at `--memory 2Gi --concurrency 8`, bounds the rerank batch, pins inference
+  threads to the CPU quota, and gates concurrent chats; an oversize PDF is
+  served through a signed GCS URL. The full smoke test passes against revision
+  `00038-kuf`. Chat latency is still a separate performance issue.
 
 ## Decisions
 

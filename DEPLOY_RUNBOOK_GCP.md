@@ -239,12 +239,63 @@ instead of rebuilding. `ci.yml` still runs lint/tests on pull requests.
 | version | push to `main` | reads `VERSION`, fails if it is not `MAJOR.MINOR.PATCH` |
 | build | push to `main` | image `sha-<git-sha>` pushed; `out/` uploaded as an artifact |
 | staging | same run, automatic | Firebase channel `staging`, then a new revision `--no-traffic --tag staging` whose `CORS_ORIGINS` includes that channel's URL |
-| smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value |
+| smoke | same run, automatic | `/health` must be 200 **and** `/models` must be 401 **and** `/health` must report the `VERSION` value (liveness, auth, version only) |
 | production | `workflow_dispatch` → `production` | traffic to the staged revision; channel `staging` cloned to `live`; commit tagged `vX.Y.Z` |
 
 So yes: a merge to `main` deploys to staging automatically. It does **not**
 touch production traffic — the revision is created behind a tag at 0% and the
 release only moves when a human runs the promote.
+
+### On-demand end-to-end smoke
+
+The automatic `smoke-test-staging` job proves the app is up and the auth gate is
+closed. It does not prove the app *answers*. `scripts/smoke.py` does, and runs
+on demand against any deployed URL:
+
+| Check | Cost | Proves |
+|---|---|---|
+| `/health` 200 + `version` = `VERSION` | free | liveness, correct build |
+| `/manuals`, `/vehicles` with a token | free | auth gate, GCS and Qdrant data intact |
+| `GET /manuals/{id}/pdf`: small streams bytes, large returns a signed URL | free | the viewer's large-PDF path and the `source_bytes` size gate |
+| `POST /chat` "What is the spark plug gap?" → `0.030`, a page from the plug table | ~US$0.001 | graph, retrieval, OpenRouter, grounded citation |
+| `POST /chat` "how do you change the impeller" | ~US$0.001 | quality regression: a second, multi-tool question must answer, cite a page, and not crash on memory |
+
+Flash makes a full run cost well under US$0.01. `--skip-quality` runs only the
+spark-plug call and roughly halves that. The script only calls read endpoints and
+chat; it never deletes data. A `503` is retried once (Cloud Run restarted the
+instance); a real out-of-memory fails both attempts and stays red.
+
+The spark-plug table repeats on pages 31, 49, and 101 in the service manual, and
+the model cites any of them from run to run. The check asserts the value `0.030`
+and a page from that set, so a grounded answer always passes; a fabricated page
+still fails. The viewer check needs a manual under 30 MiB to stream and one over
+it to sign; if the deployment lists no `source_bytes`, it fails as stale.
+
+Run it locally:
+
+```bash
+SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke
+# other target / cheaper run / pro model:
+SMOKE_EMAIL=... SMOKE_PASSWORD=... make smoke ARGS="--base-url https://... --skip-quality --model ~deepseek/deepseek-pro-latest"
+```
+
+Run it from GitHub: **Actions → E2E smoke (on demand) → Run workflow**. Inputs:
+`base_url` (blank = the staging tag URL), `model`, `skip_quality`. The job signs
+in as the smoke account, prints a `PASS`/`FAIL` line per check, uploads the log,
+and fails the run on any failure.
+
+Auth: the smoke account is `manualchat-smoke@example.com`, an email/password
+Firebase user created by an admin (email self-signup stays disabled). Its email
+is on `AUTH_ALLOWED_EMAILS` in `deploy.yml`; its password lives only as the
+`SMOKE_PASSWORD` repo secret (`SMOKE_EMAIL` holds the address). The account has
+no IAM role, so it can reach the app layer only. The script signs in with the
+public Firebase web API key (`FIREBASE_WEB_API_KEY` repo variable, with the
+in-code default) and never stores the token.
+
+`AUTH_ALLOWED_EMAILS` also carries `manualchat-test@…`, the account the
+signed-in browser tests use. Both are admin-created Firebase users with no IAM
+role, so either can run this script; the `SMOKE_EMAIL` secret picks which one it
+signs in as.
 
 ### Versions
 
@@ -480,12 +531,19 @@ curl -X POST "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=<web
 Keep it that way. Re-enabling email sign-up would let anyone mint a user; the
 email allowlist still denies them the API, but the project pays the quota.
 
-For repeatable signed-in tests, the admin-created account
-`manualchat-test@manualchat-516620.iam.gserviceaccount.com` uses Firebase
-email/password auth, not Google sign-in. Its password belongs only in a secret
-store. Create or reset it with the Firebase Admin SDK, and include this email
-in `AUTH_ALLOWED_EMAILS` on staging. Add it to production only when production
-UI testing is required. Disable or delete the account when testing is finished.
+Two admin-created accounts do the automated sign-in, both with Firebase
+email/password auth, never Google sign-in:
+
+| Account | Used by |
+|---|---|
+| `manualchat-test@manualchat-516620.iam.gserviceaccount.com` | signed-in browser tests |
+| `manualchat-smoke@example.com` | the on-demand e2e smoke test |
+
+Each password belongs only in a secret store. Create or reset an account with
+the Firebase Admin SDK, and include its email in `AUTH_ALLOWED_EMAILS` on
+staging. Add it to production only when production UI testing is required.
+Disable or delete an account when testing is finished. Neither account holds an
+IAM role, so both reach the app layer only.
 
 Do not add an HTTP referrer restriction to the key without also allowing
 `manualchat-516620.firebaseapp.com` and the `<project>.web.app` /

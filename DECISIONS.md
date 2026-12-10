@@ -224,6 +224,8 @@ Last-checked: 2026-10-19
 | T2 | The end-to-end retrieval test carries a pytest marker and stays out of the default run | `@pytest.mark.heavy` |
 | T3 | The default CI run stays cheap: dependency install, the syntax check, and the marked test excluded | (none) |
 | T4 | The eval runner is a live-LLM run, so it stays out of the default cheap CI, the same way the marked heavy test does. It needs `OPENROUTER_API_KEY` and an ingested manual, and it runs by hand with `python -m backend.eval.run`. | (none) |
+| T5 | The deployed-app end-to-end smoke test (`scripts/smoke.py`, `make smoke`, `smoke.yml`) runs on demand, not on every push, because it spends LLM tokens. It uses flash only, so a full run costs well under US$0.01. It is the only automatic check that exercises `/chat`, so it is what catches a live graph, retrieval, or memory regression. The push-time `smoke-test-staging` job stays the free liveness/auth/version gate. | (none) |
+| T6 | The smoke test authenticates as a dedicated email/password Firebase user (`manualchat-smoke@example.com`), created by an admin while email self-signup stays disabled. The address is on `AUTH_ALLOWED_EMAILS`; the password lives only as the `SMOKE_PASSWORD` repo secret; the account has no IAM role. `AUTH_ALLOWED_EMAILS` also carries `manualchat-test@…`, the admin-created user the signed-in browser tests use; the list names both, and neither account holds an IAM role. | (none) |
 
 Docling, torch, and sentence-transformers make a full install slow and large.
 T1 and T2 keep the default check fast.

@@ -13,7 +13,7 @@ MODEL ?= ~deepseek/deepseek-flash-latest
 .DEFAULT_GOAL := help
 
 .PHONY: help build backend frontend down ps status health models chat \
-        logs-backend logs-frontend backend-shell clean graph
+        smoke logs-backend logs-frontend backend-shell clean graph
 
 help: ## List all documented targets (shared + local)
 	@grep -hE '^[a-zA-Z0-9_.-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -90,6 +90,13 @@ clean: ## Stop containers and remove orphans
 
 graph: ## Rebuild the code graph (docs: /graphify --update in the assistant)
 	graphify update .
+
+# On-demand end-to-end smoke against a deployed env. Needs SMOKE_EMAIL and
+# SMOKE_PASSWORD (the Firebase smoke account) exported in the shell. Defaults to
+# the staging tag URL; override with SMOKE_BASE_URL or pass ARGS, e.g.
+#   make smoke ARGS="--base-url https://... --skip-quality"
+smoke: ## Run the e2e smoke test (usage: make smoke [SMOKE_BASE_URL=...] [ARGS="..."])
+	python3 scripts/smoke.py $(ARGS)
 
 # Personal aliases (git-ignored) are loaded last so they can add/shadow targets.
 # The leading '-' means a missing Makefile.local is not an error.

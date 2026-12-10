@@ -207,7 +207,13 @@ jobs:
           SERVICE: ${{ vars.GCP_RUN_SERVICE }}
           RUN_SA: ${{ vars.GCP_RUN_SA }}
           IMAGE: ${{ needs.build-backend.outputs.image }}
-          ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com,manualchat-test@manualchat-516620.iam.gserviceaccount.com
+          # Two non-interactive accounts. manualchat-test@... is the
+          # admin-created Firebase user for signed-in browser tests;
+          # manualchat-smoke@example.com is the one the on-demand e2e smoke
+          # test signs in as (smoke.yml). Neither has an IAM role, so both
+          # reach the app layer only, and each password lives only in a repo
+          # secret.
+          ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com,manualchat-test@manualchat-516620.iam.gserviceaccount.com,manualchat-smoke@example.com
         run: |
           set -euo pipefail
           # A preview channel gets a random suffix (...--staging-gtoeff13), so the
