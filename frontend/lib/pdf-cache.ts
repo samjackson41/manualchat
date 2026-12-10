@@ -18,6 +18,11 @@ const WHOLE_CACHE_NAME = "manualchat-manual-pdf";
 
 const sliceBytes = new Map<string, Blob>();
 
+/** A signed URL grants access itself. Do not send our Firebase token to GCS. */
+function fetchSignedUrl(url: string): Promise<Response> {
+  return fetch(url);
+}
+
 function sliceKey(manualId: string, start: number, end: number): string {
   return `${manualId}:${start}-${end}`;
 }
@@ -79,7 +84,7 @@ export async function loadWholeManualBytes(manualId: string): Promise<Blob> {
   let bytes: Blob;
   if (res.headers.get("content-type")?.includes("application/json")) {
     const { url: signed } = (await res.json()) as { url: string };
-    const direct = await fetch(signed);
+    const direct = await fetchSignedUrl(signed);
     if (!direct.ok) {
       throw new Error(`Could not load the manual (${direct.status})`);
     }
