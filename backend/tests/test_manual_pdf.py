@@ -75,6 +75,28 @@ def test_whole_pdf_is_cacheable():
     assert resp.headers["etag"]
 
 
+def test_pdf_route_reads_pdf_metadata_once(monkeypatch):
+    """The route stats `source.pdf` once, not once per check.
+
+    The existence test, the ETag, and the size gate all need the same stat.
+    On the GCS backend each was a separate metadata round trip; a fresh request
+    must not pay for all three.
+    """
+    manual_id = _store_manual(["one", "two"])
+    calls: list[str] = []
+    real = storage.manual_file_stat
+
+    def counting(manual_id_: str, name: str):
+        calls.append(name)
+        return real(manual_id_, name)
+
+    monkeypatch.setattr(storage, "manual_file_stat", counting)
+    resp = TestClient(app).get(f"/manuals/{manual_id}/pdf")
+
+    assert resp.status_code == 200
+    assert calls.count("source.pdf") == 1
+
+
 def test_whole_pdf_streams_with_content_length():
     """The route streams the stored bytes and declares their size up front."""
     pages = [f"page {i}" for i in range(40)]

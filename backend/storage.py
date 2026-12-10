@@ -437,17 +437,9 @@ def get_manual(manual_id: str) -> Manual | None:
     if not manual_file_exists(manual_id, "manual.json"):
         return None
     try:
-        manual = Manual.model_validate_json(read_manual_text(manual_id, "manual.json"))
+        return Manual.model_validate_json(read_manual_text(manual_id, "manual.json"))
     except (ValidationError, json.JSONDecodeError):
         return None
-    if not manual.source_bytes:
-        # Records written before `source_bytes` existed carry no size. Read it
-        # from the stored PDF so the viewer can still pick the right fetch path.
-        try:
-            manual.source_bytes, _ = manual_file_stat(manual_id, "source.pdf")
-        except FileNotFoundError:
-            pass
-    return manual
 
 
 def delete_manual(manual_id: str) -> bool:

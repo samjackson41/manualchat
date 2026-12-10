@@ -504,6 +504,12 @@ def get_manual(manual_id: str) -> Manual:
     return manual
 
 
+def _etag_from_stat(manual_id: str, size: int, mtime_ns: int, seed_suffix: str = "") -> str:
+    """A strong ETag from a manual's already-fetched stat and an optional range."""
+    seed = f"{manual_id}:{seed_suffix}:{size}:{mtime_ns}"
+    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+
+
 def _slice_etag(manual_id: str, start: int, end: int) -> str:
     """A strong ETag for one slice, from the stored PDF and the range.
 
@@ -513,20 +519,12 @@ def _slice_etag(manual_id: str, start: int, end: int) -> str:
     (DECISIONS U1, V5).
     """
     size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
-    seed = f"{manual_id}:{start}-{end}:{size}:{mtime_ns}"
-    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+    return _etag_from_stat(manual_id, size, mtime_ns, f"{start}-{end}")
 
 
 # Cloud Run terminates a response whose body exceeds 32 MiB. A manual over this
 # size cannot come back through the API, so it is handed out as a signed URL.
 _MAX_RESPONSE_BYTES = 30 * 1024 * 1024
-
-
-def _pdf_etag(manual_id: str) -> str:
-    """A strong ETag for the whole stored PDF."""
-    size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
-    seed = f"{manual_id}:{size}:{mtime_ns}"
-    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
 
 
 def _viewer_cache_headers(etag: str | None = None) -> dict[str, str]:
@@ -587,14 +585,19 @@ def get_manual_pdf(manual_id: str, request: Request) -> Response:
     manual = storage.get_manual(manual_id)
     if manual is None:
         raise HTTPException(status_code=404, detail="manual not found")
-    if not storage.manual_file_exists(manual_id, "source.pdf"):
-        raise HTTPException(status_code=404, detail="source.pdf is missing")
 
-    etag = _pdf_etag(manual_id)
+    # One metadata read drives the existence check, the ETag, the size gate,
+    # and the signed-URL decision. On the GCS backend each of these was a
+    # separate round trip in the original code.
+    try:
+        size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="source.pdf is missing") from None
+
+    etag = _etag_from_stat(manual_id, size, mtime_ns)
     headers = _viewer_cache_headers(etag)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
-    size, _mtime = storage.manual_file_stat(manual_id, "source.pdf")
     if size > _MAX_RESPONSE_BYTES:
         url = storage.source_pdf_url(manual_id)
         if url is not None:
