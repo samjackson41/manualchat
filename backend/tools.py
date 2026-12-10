@@ -83,11 +83,13 @@ def _tokens(text: str) -> set[str]:
 
 def _read_tables(manual_id: str) -> list[IngestTable]:
     """Read one manual's extracted tables, or an empty list when absent."""
-    if not storage.manual_file_exists(manual_id, "tables.json"):
+    try:
+        raw = storage.read_manual_text(manual_id, "tables.json")
+    except FileNotFoundError:
         return []
     return [
         IngestTable.model_validate(t)
-        for t in json.loads(storage.read_manual_text(manual_id, "tables.json"))
+        for t in json.loads(raw)
     ]
 
 
@@ -192,10 +194,11 @@ def get_page_text(
     pages: list[PageText] = []
     for page_number in page_numbers:
         name = storage.page_text_name(page_number)
-        if storage.manual_file_exists(manual_id, name):
-            pages.append(
-                PageText(page_number=page_number, text=storage.read_manual_text(manual_id, name))
-            )
+        try:
+            text = storage.read_manual_text(manual_id, name)
+        except FileNotFoundError:
+            continue
+        pages.append(PageText(page_number=page_number, text=text))
     return GetPageTextResult(manual_id=manual_id, pages=pages).model_dump_json()
 
 

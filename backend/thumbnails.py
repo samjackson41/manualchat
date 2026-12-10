@@ -26,12 +26,14 @@ def thumbnail_png(manual_id: str, page: int, dpi: int) -> bytes:
     if manual is None:
         raise ThumbnailError(f"manual not found: {manual_id}")
 
-    if not storage.manual_file_exists(manual_id, "source.pdf"):
-        raise ThumbnailError(f"source.pdf is missing for manual {manual_id}")
+    # Read first and let a missing object raise, so one round trip both proves
+    # the PDF is there and gives its bytes.
+    try:
+        data = storage.read_manual_bytes(manual_id, "source.pdf")
+    except FileNotFoundError:
+        raise ThumbnailError(f"source.pdf is missing for manual {manual_id}") from None
 
-    doc = pymupdf.open(
-        stream=storage.read_manual_bytes(manual_id, "source.pdf"), filetype="pdf"
-    )
+    doc = pymupdf.open(stream=data, filetype="pdf")
     try:
         if page > doc.page_count:
             raise ThumbnailError(f"page {page} is outside 1-{doc.page_count}")
