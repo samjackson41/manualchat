@@ -6,4 +6,4 @@ container, because only `backend/` is copied into the image. `scripts/version.py
 updates both, and `tests/test_version.py` fails if they drift apart.
 """
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
