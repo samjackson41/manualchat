@@ -155,11 +155,13 @@
 
 - Deployed-app smoke test: `scripts/smoke.py` runs on demand (`make smoke`, or
   the *E2E smoke (on demand)* workflow). It checks health and version, reads
-  `/manuals` and `/vehicles` with a Firebase token, then asks the spark-plug
-  question and asserts `0.030` on `Page 31`, then runs a quality regression:
-  a second, multi-tool question that must answer with a page and not crash. It
-  signs in as the dedicated
-  `manualchat-smoke@example.com` account (DECISIONS T5, T6).
+  `/manuals` and `/vehicles` with a Firebase token, checks the viewer PDF path
+  (a small manual streams bytes, one over 30 MiB returns a signed storage URL),
+  then asks the spark-plug question and asserts `0.030` on a grounding page,
+  then runs a quality regression: a second, multi-tool question that must answer
+  with a page and not crash. It signs in as the dedicated
+  `manualchat-smoke@example.com` account (DECISIONS T5, T6). Verified against
+  the deployed revision `00038-kuf` on 2026-12-09: every check passed.
 
 ## What is left
 
@@ -208,14 +210,14 @@
   This is recorded in the `README.md` "Deviations" section and in
   `DECISIONS.md`.
 
-- The serving image runs at the 1 GiB Cloud Run limit and intermittently
-  exceeds it. The smoke test reproduced it on staging (revision
-  `manualchat-api-00022-xik`, commit `42cff79`): asking on the 1789-chunk
-  manual logged `Memory limit of 1024 MiB exceeded` at 1042-1113 MiB. The
-  quality-regression question, which calls `search_manual` twice, OOMs every
-  run; the single-tool spark-plug question sometimes OOMs on a cold instance
-  and passes warm. The fix is on the `fix/chat-stream-memory` branch (bounded rerank
-  memory, ONNX Runtime) but is not on `main`, so production still carries it.
+- Chat memory overran the 1 GiB Cloud Run limit. The smoke test reproduced it
+  on staging (revision `manualchat-api-00022-xik`, commit `42cff79`): asking on
+  the 1789-chunk manual logged `Memory limit of 1024 MiB exceeded` at 1042-1113
+  MiB, and the two-search quality question died every run. The service now runs
+  at `--memory 2Gi --concurrency 8`, bounds the rerank batch, pins inference
+  threads to the CPU quota, and gates concurrent chats; an oversize PDF is
+  served through a signed GCS URL. The full smoke test passes against revision
+  `00038-kuf`. Chat latency is still a separate performance issue.
 
 ## Decisions
 
