@@ -21,6 +21,8 @@ VERSION_FILE = ROOT / "VERSION"
 PYPROJECT = ROOT / "backend" / "pyproject.toml"
 BACKEND_VERSION = ROOT / "backend" / "version.py"
 PACKAGE_JSON = ROOT / "frontend" / "package.json"
+PACKAGE_LOCK = ROOT / "frontend" / "package-lock.json"
+UV_LOCK = ROOT / "backend" / "uv.lock"
 
 PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -61,6 +63,28 @@ def write(version: str) -> None:
         re.sub(
             r'(?m)^(\s*)"version": "[^"]*"',
             rf'\1"version": "{version}"',
+            text,
+            count=1,
+        )
+    )
+    # The lockfile records the package's own version twice: at the root and in
+    # the "" entry of `packages`. Both are rewritten, or `npm ci` would see a
+    # lock that disagrees with package.json.
+    text = PACKAGE_LOCK.read_text()
+    PACKAGE_LOCK.write_text(
+        re.sub(
+            r'(?m)^(\s*)"version": "[^"]*"',
+            rf'\1"version": "{version}"',
+            text,
+            count=2,
+        )
+    )
+    # uv records this project's version in its lock as well.
+    text = UV_LOCK.read_text()
+    UV_LOCK.write_text(
+        re.sub(
+            r'(?ms)(name = "manualchat-backend"\n)version = "[^"]*"',
+            rf'\1version = "{version}"',
             text,
             count=1,
         )

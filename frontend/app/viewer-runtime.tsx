@@ -11,11 +11,19 @@ import {
 } from "react";
 import { listManuals, type Manual } from "@/lib/api";
 import { PANE_WIDTH_DEFAULT, clampPaneWidth } from "@/lib/viewer-config";
+import {
+  isLoadFailure,
+  LOAD_ATTEMPTS,
+  loadErrorMessage,
+  withRetry,
+} from "@/lib/load-state";
 import { useVehicles } from "./vehicle-runtime";
 
 // The viewer shows the pages an answer cites. The cited page and which manual
 // to render are app-wide, so a context carries them from the citation badges
 // in the chat to the viewer pane.
+
+const LOAD_ATTEMPT_TIMEOUT_MS = 45_000;
 
 type ViewerState = {
   open: boolean;
@@ -28,6 +36,10 @@ type ViewerState = {
   // The active vehicle's enabled, fully-ingested manuals, newest first.
   manuals: Manual[];
   loading: boolean;
+  // Why the last manual load failed, or null. The pane shows it with a retry.
+  error: string | null;
+  // Load the manual list again after a failure.
+  reloadManuals: () => void;
   openPage: (page: number, manualId?: string) => void;
   selectManual: (id: string) => void;
   clearCitation: () => void;
@@ -59,6 +71,8 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
   const [chatHidden, setChatHidden] = useState(false);
   const [manuals, setManuals] = useState<Manual[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   // The stored width is read after mount, so the server and the first client
   // render agree.
@@ -79,15 +93,21 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
     if (!activeVehicleId) {
       setManuals([]);
       setManualId(null);
+      setLoading(false);
+      setError(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setManuals([]);
     setManualId(null);
     setLoading(true);
-    listManuals()
+    setError(null);
+    withRetry(() => listManuals(), {
+      signal: controller.signal,
+      attemptTimeoutMs: LOAD_ATTEMPT_TIMEOUT_MS,
+    })
       .then((all) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const viewable = all.filter(
           (manual) =>
             manual.vehicle_id === activeVehicleId &&
@@ -103,16 +123,19 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
             : (viewable[0]?.manual_id ?? null),
         );
       })
-      .catch(() => {
-        // The viewer reads only; a failed refresh must not block the chat.
+      .catch((err) => {
+        // The viewer reads only, so a failure leaves the chat alone, but it is
+        // said out loud here: a silent empty list reads as "no manuals".
+        if (controller.signal.aborted || !isLoadFailure(err)) return;
+        setError(loadErrorMessage(LOAD_ATTEMPTS));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeVehicleId, open]);
+    return () => controller.abort();
+  }, [activeVehicleId, open, loadAttempt]);
+
+  const reloadManuals = useCallback(() => setLoadAttempt((n) => n + 1), []);
 
   const openPage = useCallback((page: number, manualId?: string) => {
     if (manualId) setManualId(manualId);
@@ -147,6 +170,8 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
       chatHidden,
       manuals,
       loading,
+      error,
+      reloadManuals,
       openPage,
       selectManual,
       clearCitation,
@@ -163,6 +188,8 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
       chatHidden,
       manuals,
       loading,
+      error,
+      reloadManuals,
       openPage,
       selectManual,
       clearCitation,
