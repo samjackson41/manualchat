@@ -5,6 +5,12 @@
 > short-term / long-term memory architecture. Companion to `project_proposal.md`
 > (see the "Session Memory" row of its architecture table).
 
+> Status: none of this is built. Today the frontend keeps chat history in the
+> browser `localStorage`, scoped per vehicle, so a signed-in user on a second
+> device starts empty. Durable memory and cross-device history are future work
+> (`PROGRESS.md`, "What is left"), and the store is not chosen. The Redis rows
+> below record an earlier plan, not current state.
+
 ---
 
 ## 1. Decisions (locked)
