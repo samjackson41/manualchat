@@ -44,6 +44,18 @@
   `manualchat-smoke@example.com` account (DECISIONS T5, T6). Verified against
   the deployed revision `00038-kuf` on 2026-12-09: every check passed.
 
+- Honest loading states. The service scales to zero and its first request after
+  idle loads the models, so `/vehicles` and `/manuals` can take tens of seconds.
+  Every list now tells loading, empty, content, and failure apart, so a slow
+  start shows a spinner and, after ten seconds, a "still starting up" hint.
+  Loads retry three times with backoff before showing an inline error with a
+  Retry control. "Empty" is only ever shown after a successful empty response,
+  never as the stand-in for a wait or a failure. Measured through a real
+  scale-to-zero: 47 s of spinner and hint, zero seconds of "No vehicles yet",
+  then content. An attempt that outlives its own 45 s budget now spends an
+  attempt and retries; treating it as a cancellation had ended the load and
+  put the bare empty pane back.
+
 ## What is left
 
 - Chat history across devices: history lives only in the browser
