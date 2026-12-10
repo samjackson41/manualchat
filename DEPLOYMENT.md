@@ -334,7 +334,6 @@ and that copy is older than the `ingest` group.
 ```bash
 docker compose run --rm backend sh -c \
   'cd backend && uv sync --frozen --group ingest --group dev && uv run --no-sync pytest -q'
-# 145 passed, 1 deselected
 ```
 
 ## Ratified deployment decisions

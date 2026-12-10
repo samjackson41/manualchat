@@ -9,7 +9,7 @@ The date makes a stale decision easy to see.
 ## Governing principle
 
 P1: every arbitrary or tunable value lives in the configuration, never in code.
-A Pydantic `BaseSettings` object reads the values from `.env`.
+A Pydantic `BaseSettings` object reads the values from environment variables.
 Non-secret values (thresholds, model slugs, regions) belong in the configuration.
 Secrets (API keys) stay out of the repository and come from the environment.
 
@@ -107,8 +107,7 @@ Last-checked: 2026-10-20
 
 | Item | Decision |
 |---|---|
-| R1 | The regions are `us-east1` for GCP (Cloud Run and GCS) and `us-east4` for Qdrant Cloud. Redis stays on AWS `us-east-1` (R2). |
-| R2 | Redis stays on its existing AWS us-east-1 Essentials tier. The cross-cloud hop is accepted. Latency results in the eval reopen the question. |
+| R1 | The regions are `us-east1` for GCP (Cloud Run and GCS) and `us-east4` for Qdrant Cloud. |
 | R11 | Production Qdrant uses the Qdrant Cloud free tier in `us-east4` (`QDRANT_URL`, `QDRANT_API_KEY`). Self-hosting on a GCE VM is the fallback if the tier caps out. |
 | R12 | Access is Firebase Auth (Google **and** Email/Password, both providers enabled) with an email allowlist in the backend, instead of IAP. IAP cannot cover Firebase Hosting. The browser holds a Firebase ID token; `backend/auth.py` verifies it (`aud` = the project id) and checks the email against `AUTH_ALLOWED_EMAILS`. No shared API key ships in the bundle. Gate is off unless `AUTH_ENABLED=true`. The Cloud Run service runs `--allow-unauthenticated` (`roles/run.invoker` on `allUsers`) so the app-layer gate is the sole control; verified live (anonymous/foreign-token → 401). |
 | R13 | The export machine and the serving service use the same `RETRIEVAL_EMBED_MODEL`. The export manifest records the model name and the vector dimension, and the import refuses a mismatch, so stored and query vectors share one space. Only the model name is checked. There is no revision field and no revision pinning. |
@@ -117,7 +116,7 @@ Last-checked: 2026-10-20
 
 For prototyping, everything except OpenRouter runs on the development machine (16 GB of RAM).
 Qdrant, storage, and the models run locally.
-R1, R2, and R11 to R15 hold for a production deployment.
+R1 and R11 to R15 hold for a production deployment.
 
 ## Upload idempotency
 

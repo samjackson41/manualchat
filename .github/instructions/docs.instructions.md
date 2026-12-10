@@ -6,17 +6,10 @@ applyTo: "**/*.md"
 
 # Docs
 
-Write plain English: short sentences, active voice, and one idea per
-paragraph.
-
-Keep the flat top-level docs in the repository root. Do not add a `docs/` tree.
-The only wiki is the companion `manualchat.wiki` repo, checked out next to this
-one as `../manualchat.wiki/`, and it holds the graph-shape `Home` page. Record
-`Source:` and `Last-checked:` in `DECISIONS.md` for decisions that rest on
-external documentation.
-
-Describe the current state only. Never reference removed or renamed tooling,
-files, etc. No "the old X", "formerly Y", "X was retired", or "replaces
-the old Z". When you delete a thing, delete every mention of it. Do not record
-change history in docs. The git log holds it. Add a change-date only when the
-date matters to the future reader.
+- Write plain English: short sentences, active voice, one idea per paragraph.
+- Keep the top-level docs flat in the repo root. There is no `docs/` tree, and
+  the only wiki is the companion `manualchat.wiki` repo next to this one.
+- Describe the current state. Do not record history or mention a removed or
+  renamed thing. The git log holds the history.
+- When a decision rests on external documentation, record `Source:` and
+  `Last-checked:` in `DECISIONS.md`.
