@@ -11,12 +11,15 @@ They hold the current state, the plan, and the ratified decisions.
 ## The assistant runs with auto-approve
 
 Plan first, then make one small change at a time. Commit each step with a
-Conventional Commit message. After each step, run the cheapest check that proves
-the change works and report the command and the output.
+Conventional Commit message, and push it right away (see `CONTRIBUTING.md`,
+"Keep the PR current as you work"). After each step, run the cheapest check that
+proves the change works and report the command and the output.
 
-Never force-push, delete branches or commits, delete data, push, or open a pull
-request without a clear instruction. Never read or print a secret, key, token, or
-`.env` file. Work only inside this repo.
+Pushing your own feature branch and updating its open pull request is part of
+the workflow, not a separate ask — do it without waiting for permission. Get an
+explicit instruction before force-pushing, deleting branches or commits,
+deleting data, or opening a pull request that was not already requested. Never
+read or print a secret, key, token, or `.env` file. Work only inside this repo.
 
 ## Rules
 
