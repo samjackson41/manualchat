@@ -21,9 +21,13 @@ import {
 } from "@/components/ui/select";
 import { listManuals, type Manual } from "@/lib/api";
 import { useVehicles } from "@/app/vehicle-runtime";
+import { isLoadFailure, withRetry } from "@/lib/load-state";
+import { LoadError, VehicleRowSkeleton } from "@/components/loading-states";
 
 // Sentinel value for the "Add vehicle" entry at the bottom of the list.
 const ADD_VEHICLE = "__add_vehicle__";
+
+type SublistState = "loading" | "ready" | "error";
 
 export function VehiclePicker({
   value,
@@ -39,22 +43,34 @@ export function VehiclePicker({
   const [manualsByVehicle, setManualsByVehicle] = useState<
     Record<string, Manual[]>
   >({});
+  const [sublist, setSublist] = useState<SublistState>("loading");
+  const [attempt, setAttempt] = useState(0);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // Refresh on each open, so a manual uploaded elsewhere shows up next time.
-  const refreshManuals = useCallback(async () => {
-    const all = await listManuals();
-    const grouped: Record<string, Manual[]> = {};
-    for (const manual of all) {
-      (grouped[manual.vehicle_id] ??= []).push(manual);
-    }
-    setManualsByVehicle(grouped);
-  }, []);
-
+  // A failed load keeps its own state: an absent sublist is not the same as a
+  // vehicle with no manuals, and the entry says which it is.
   useEffect(() => {
-    refreshManuals().catch(() => {
-      // The sublist is a convenience; a failed load must not block selection.
-    });
-  }, [refreshManuals]);
+    const controller = new AbortController();
+    setSublist("loading");
+    withRetry(() => listManuals(), { signal: controller.signal })
+      .then((all) => {
+        if (controller.signal.aborted) return;
+        const grouped: Record<string, Manual[]> = {};
+        for (const manual of all) {
+          (grouped[manual.vehicle_id] ??= []).push(manual);
+        }
+        setManualsByVehicle(grouped);
+        setSublist("ready");
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || !isLoadFailure(err)) return;
+        setSublist("error");
+      });
+    return () => controller.abort();
+  }, [attempt, refreshKey]);
+
+  const retrySublist = useCallback(() => setAttempt((n) => n + 1), []);
 
   function handleSelect(next: string) {
     if (next === ADD_VEHICLE) {
@@ -81,7 +97,7 @@ export function VehiclePicker({
           if (next) handleSelect(next);
         }}
         onOpenChange={(open) => {
-          if (open) refreshManuals().catch(() => {});
+          if (open) setRefreshKey((n) => n + 1);
         }}
       >
         <SelectTrigger
@@ -92,7 +108,10 @@ export function VehiclePicker({
         </SelectTrigger>
         <SelectContent>
           {vehicles.map((vehicle) => {
-            const manuals = manualsByVehicle[vehicle.vehicle_id] ?? [];
+            const manuals =
+              sublist === "ready"
+                ? (manualsByVehicle[vehicle.vehicle_id] ?? [])
+                : [];
             return (
               <SelectItem
                 key={vehicle.vehicle_id}
@@ -103,7 +122,23 @@ export function VehiclePicker({
                   <span className="min-w-0 truncate font-semibold">
                     {vehicle.display_name}
                   </span>
-                  {manuals.length > 0 && (
+                  {/* The sublist sits in a fixed-height slot, so a slow load
+                      does not resize the open menu under the pointer. */}
+                  {sublist !== "ready" && (
+                    <div className="flex h-10 flex-col justify-center gap-1.5 pl-2">
+                      {sublist === "loading" ? (
+                        <div role="status" aria-label="Loading manuals">
+                          <span className="sr-only">Loading manuals</span>
+                          <VehicleRowSkeleton className="w-3/4" />
+                        </div>
+                      ) : (
+                        <p className="text-muted-foreground! text-[11px]">
+                          Manuals unavailable
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {sublist === "ready" && manuals.length > 0 && (
                     <div className="relative flex flex-col">
                       {manuals.map((manual, index) => {
                         const isLast = index === manuals.length - 1;
@@ -136,6 +171,15 @@ export function VehiclePicker({
               </SelectItem>
             );
           })}
+          {sublist === "error" && (
+            <div className="px-1 py-1.5">
+              <LoadError
+                compact
+                message="Could not load manuals"
+                onRetry={retrySublist}
+              />
+            </div>
+          )}
           <SelectSeparator />
           <SelectItem value={ADD_VEHICLE}>
             <span className="text-primary! flex items-center gap-2 text-xs">

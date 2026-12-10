@@ -16,6 +16,7 @@ import { BookOpenIcon, LoaderCircleIcon, XIcon, ZoomInIcon, ZoomOutIcon } from "
 
 import { useViewer } from "@/app/viewer-runtime";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import { PageSkeleton, useSlowHint } from "@/components/loading-states";
 import { loadSliceBytes, loadWholeManualBytes } from "@/lib/pdf-cache";
 import {
   CHAT_RESTORE_TRAVEL,
@@ -76,12 +77,26 @@ function EmptyState({ children }: { children: React.ReactNode }) {
   );
 }
 
+// Renders a pane's own work (pdf.js, page slicing). A slow one here is a large
+// document, not a cold instance, so it does not borrow the startup hint.
 function Loader({ label }: { label: string }) {
   return (
-    <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-      <LoaderCircleIcon className="size-4 animate-spin" />
+    <div className="text-muted-foreground flex h-full items-center justify-center gap-2 text-sm">
+      <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" />
       {label}
     </div>
+  );
+}
+
+// A first load after idle can take tens of seconds; the hint keeps that wait
+// from reading as a stuck pane.
+function SlowHint() {
+  const slow = useSlowHint();
+  if (!slow) return null;
+  return (
+    <p className="text-muted-foreground text-xs">
+      Still starting up. The first request after idle loads the models.
+    </p>
   );
 }
 
@@ -232,6 +247,9 @@ export function ManualViewerPanel() {
     citedPage,
     manualId,
     manuals,
+    loading: manualsLoading,
+    error: manualsError,
+    reloadManuals,
     selectManual,
     clearCitation,
     close,
@@ -633,7 +651,35 @@ export function ManualViewerPanel() {
       )}
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto p-3">
-        {!manual && (
+        {!manual && manualsLoading && (
+          <div role="status" aria-busy="true" className="flex flex-col gap-2">
+            <span className="sr-only">Loading manuals</span>
+            <PageSkeleton className="max-h-[70vh]" />
+            <SlowHint />
+          </div>
+        )}
+
+        {!manual && !manualsLoading && manualsError && (
+          <EmptyState>
+            <p className="text-sm font-medium text-destructive">
+              Could not load manuals
+            </p>
+            <p className="text-muted-foreground max-w-xs text-sm">
+              {manualsError}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={reloadManuals}
+            >
+              Retry
+            </Button>
+          </EmptyState>
+        )}
+
+        {!manual && !manualsLoading && !manualsError && (
           <EmptyState>
             <p className="text-sm font-medium">No manual to show</p>
             <p className="text-muted-foreground max-w-xs text-sm">
