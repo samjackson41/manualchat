@@ -28,6 +28,10 @@ qdrant/
 # `graphify update .`; like the stores above, it is not source.
 graphify-out/
 
+# The ONNX reranker and embedder are downloaded exports of the HuggingFace
+# models named in the config, not source. Keep the ~500 MB weights out of git.
+backend/models/
+
 # Each change runs in its own worktree under .claude/worktrees/ (CONTRIBUTING.md).
 .claude/worktrees/
 # Local tool state, not source.
