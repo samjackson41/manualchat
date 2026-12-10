@@ -27,12 +27,14 @@ def slice_pages(manual_id: str, start: int, end: int) -> bytes:
     if manual is None:
         raise SliceError(f"manual not found: {manual_id}")
 
-    if not storage.manual_file_exists(manual_id, "source.pdf"):
-        raise SliceError(f"source.pdf is missing for manual {manual_id}")
+    # Read first and let a missing object raise, so one round trip both proves
+    # the PDF is there and gives its bytes.
+    try:
+        data = storage.read_manual_bytes(manual_id, "source.pdf")
+    except FileNotFoundError:
+        raise SliceError(f"source.pdf is missing for manual {manual_id}") from None
 
-    doc = pymupdf.open(
-        stream=storage.read_manual_bytes(manual_id, "source.pdf"), filetype="pdf"
-    )
+    doc = pymupdf.open(stream=data, filetype="pdf")
     try:
         page_count = doc.page_count
         if end > page_count:

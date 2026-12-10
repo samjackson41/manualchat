@@ -142,10 +142,15 @@ class GCSStorage:
         self._bucket = client.bucket(bucket_name)
 
     def read_bytes(self, key: str) -> bytes:
+        # A download of a missing object already answers NotFound, the same
+        # round trip an exists() check would spend first.
+        from google.api_core.exceptions import NotFound
+
         blob = self._bucket.blob(key)
-        if not blob.exists():
-            raise FileNotFoundError(key)
-        return blob.download_as_bytes()
+        try:
+            return blob.download_as_bytes()
+        except NotFound:
+            raise FileNotFoundError(key) from None
 
     def write_bytes(self, key: str, data: bytes) -> None:
         self._bucket.blob(key).upload_from_string(data)
@@ -420,25 +425,31 @@ def update_manual(manual_id: str, **updates) -> Manual | None:
 
 
 def list_manuals() -> list[Manual]:
-    """Return every stored manual, newest first."""
+    """Return every stored manual, newest first.
+
+    Reads the ``manual.json`` keys directly instead of walking every object
+    under ``manuals/``, which is mostly page text. ``get_manual`` then costs
+    one fetch per manual rather than a second listing first.
+    """
+    backend = _backend()
     records: list[Manual] = []
-    for key in _backend().list_keys("manuals/"):
+    for key in backend.list_keys("manuals/"):
         if not key.endswith("/manual.json"):
             continue
-        manual = get_manual(key.split("/")[1])
-        if manual is not None:
-            records.append(manual)
+        try:
+            record = Manual.model_validate_json(backend.read_text(key))
+        except (ValidationError, json.JSONDecodeError, FileNotFoundError):
+            continue
+        records.append(record)
     records.sort(key=lambda m: m.created_at, reverse=True)
     return records
 
 
 def get_manual(manual_id: str) -> Manual | None:
     """Return one manual by id, or None when unknown."""
-    if not manual_file_exists(manual_id, "manual.json"):
-        return None
     try:
         return Manual.model_validate_json(read_manual_text(manual_id, "manual.json"))
-    except (ValidationError, json.JSONDecodeError):
+    except (ValidationError, json.JSONDecodeError, FileNotFoundError):
         return None
 
 

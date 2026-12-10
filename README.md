@@ -161,7 +161,7 @@ OpenRouter request entirely.
 | AGENT_MAX_HOPS | `4` | DECISIONS A1. The supervisor forces synthesis after this many worker hops. |
 | AGENT_MAX_TOOL_STEPS | `4` | DECISIONS A1. The cap on the worker's tool loop. |
 | AGENT_SYSTEM_PROMPT | the grounding prompt in `backend/config.py` | DECISIONS A3. The grounding rules for the agent. |
-| CORS_ORIGINS | `http://localhost:3000,http://127.0.0.1:3000` | The browser origins allowed to call the API, comma-separated. `backend/api/main.py` passes the list to `CORSMiddleware`. The deployed service does not set it, so it keeps this localhost default until a frontend host exists. |
+| CORS_ORIGINS | `http://localhost:3000,http://127.0.0.1:3000` | The browser origins allowed to call the API, comma-separated. `backend/api/main.py` passes the list to `CORSMiddleware`. The deploy workflow sets it to the Firebase Hosting site plus the staging channel URL. |
 | STORAGE_BACKEND | `local` | `local` reads the host disk. `gcs` reads and writes GCS. The deployed service sets `gcs`. |
 | GCS_BUCKET | _(empty)_ | The bucket for the `gcs` backend. The deployed service sets `manualchat-data`. |
 | GOOGLE_CLOUD_PROJECT | _(empty)_ | Read by the `google-cloud-storage` client from the environment, not by `backend/config.py`. The deployed service sets `manualchat-516620`. |
