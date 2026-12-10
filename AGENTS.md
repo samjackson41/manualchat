@@ -1,63 +1,49 @@
 # ManualChat
 
-A grounded repair-manual assistant. Backend is FastAPI and LangGraph. Frontend is
-Next.js. Models come from OpenRouter.
+A grounded repair-manual assistant. The backend is FastAPI with a LangGraph
+graph. The frontend is Next.js. The models come from OpenRouter.
 
 ## Read these first
 
-Read `README.md`, `DECISIONS.md`, and `PROGRESS.md` at the start of every task.
+Read `README.md`, `PROGRESS.md`, and `DECISIONS.md` at the start of every task.
 They hold the current state, the plan, and the ratified decisions.
 
 ## The assistant runs with auto-approve
 
 Plan first, then make one small change at a time. Commit each step with a
-Conventional Commit message, and push it right away (see `CONTRIBUTING.md`,
-"Keep the PR current as you work"). After each step, run the cheapest check that
-proves the change works and report the command and the output.
+Conventional Commit message and push it right away. `CONTRIBUTING.md` explains
+why ("Keep the PR current as you work"). After each step, run the cheapest
+check that proves the change works and report the command and the output.
 
 Pushing your own feature branch and updating its open pull request is part of
-the workflow, not a separate ask — do it without waiting for permission. Get an
-explicit instruction before force-pushing, deleting branches or commits,
-deleting data, or opening a pull request that was not already requested. Never
-read or print a secret, key, token, or `.env` file. Work only inside this repo.
+the workflow. Do it without waiting for permission. Ask first before you
+force-push, delete a branch, a commit, or data, or open a pull request that was
+not requested. Work only inside this repo.
 
 ## Rules
 
 - Every tunable value lives in config. Never hardcode it (DECISIONS P1).
-- Secrets stay out of config and out of git.
-- Write a comment only when the code, the name, or the file cannot say it.
-  Never restate the obvious. Keep an in-code comment to two lines at most, and
-  prefer one line. Move anything longer into the docstring, the top of the file,
-  or the wiki.
+- Never read or print a secret, key, token, or `.env` file. There is no `.env`
+  file in this repo. Secrets come from the environment or a secret store.
+- Write a comment only when the code cannot say it. Move anything longer into
+  the docstring or the file header.
 - Write docs and pull request descriptions in plain English.
-- Update `PROGRESS.md` at the end of each session.
-- Do each change on its own branch, in its own worktree, and close the worktree
-  when its pull request merges. See `CONTRIBUTING.md`.
+- Update `PROGRESS.md` when the work changes what works, what is left, or a
+  known problem.
+- One change per branch and worktree. Close the worktree when its pull request
+  merges. See `CONTRIBUTING.md`.
 
 ## Code graph
 
-`graphify-out/` holds a graph of the code and docs. When it exists, query it
-before a broad search or a source-file read: `graphify query "<question>"`,
-`graphify path "<A>" "<B>"`, or `graphify explain "<concept>"`. Refresh code
-with `make graph` and docs with `/graphify --update` in the assistant. The
-output is git-ignored.
+`make graph` rebuilds a graphify knowledge graph into `graphify-out/`, which is
+git-ignored. Query it before a broad search:
 
-## Testing
+- `graphify query "<question>"`
+- `graphify path "<A>" "<B>"`
+- `graphify explain "<concept>"`
 
-- Prefer end-to-end and feature tests over unit tests. Write a unit test only
-  when the behaviour cannot be verified live or end-to-end.
-- Keep tests small and fast. Use simple inputs and human-readable outputs.
-- Do not spend a lot of time on tests, and do not let them grow into a monolith.
-- Run the cheapest check that proves the change works; report the command and
-  its output.
+## Where the rules apply
 
-## Where targeted rules live
-
-The instruction files live in `.github/instructions/` in this repo, and their
-`applyTo` globs are relative to the repo root:
-
-- `**/backend/**` → `.github/instructions/backend.instructions.md`
-- `**/frontend/**` → `.github/instructions/frontend.instructions.md`
-- `**/*.md` → `.github/instructions/docs.instructions.md`
-
-The repository-wide Copilot rules are in `.github/copilot-instructions.md`.
+These rules cover the whole repo. `.github/instructions/` holds the scoped rules
+for `**/backend/**`, `**/frontend/**`, and `**/*.md`. The backend check and the
+wiki-update rule are in `backend.instructions.md`.

@@ -122,26 +122,23 @@ curl http://localhost:8000/models
              {"id": "~deepseek/deepseek-pro-latest", "label": "DeepSeek Pro"}]}
 ```
 
-## Secrets
+## Secrets and configuration
 
-`OPENROUTER_API_KEY` and `LANGSMITH_API_KEY` are the secrets in development.
-`docker-compose.yml` passes them through from the host shell. They never enter
-the repository. `LANGSMITH_API_KEY` is optional: it turns on LangSmith tracing
-only while `LANGSMITH_TRACING` is also set (see Configuration). If
-`OPENROUTER_API_KEY` is missing, `POST /chat` fails fast with a clear error,
-while `/health` and `/models` still respond.
+There is no `.env` file in this repo. The backend reads environment variables
+through pydantic-settings. The frontend reads `NEXT_PUBLIC_` variables at build
+time. `docker-compose.yml` passes the host shell environment into the
+containers.
 
-The deployed service reads the Qdrant key from Secret Manager. `DEPLOYMENT.md`
-lists the live state.
-
-Never print a key, and never commit one.
+`OPENROUTER_API_KEY` is required for `POST /chat`. Without it, `/health` and
+`/models` still answer. `LANGSMITH_API_KEY` is optional and turns on tracing
+only while `LANGSMITH_TRACING` is set. The deployed service reads the Qdrant key
+from Secret Manager. `DEPLOYMENT.md` holds the live state. Never print a key,
+and never commit one.
 
 ## Configuration
 
-Every tunable value lives in config (DECISIONS P1). The backend reads
-environment variables through pydantic-settings, and the frontend reads
-`NEXT_PUBLIC_` environment variables. There is no `.env` file in the repo
-(see Deviation 1).
+Every tunable value lives in config (DECISIONS P1). These tables list every
+variable.
 
 ### Backend
 
@@ -229,34 +226,26 @@ starts. Restart the frontend after a change to these variables.
 
 ## Deployed service
 
-The backend runs on Cloud Run, revision `manualchat-api-00004-bmg`, in
-`us-east1`. Files are in GCS `manualchat-data`. The chunk index is a Qdrant
-Cloud cluster in `us-east4`. The service is private: an anonymous call gets
-403, and a call with a `gcloud` identity token answers.
+The backend runs on Cloud Run in `us-east1`. Files are in GCS
+`manualchat-data`. The index is a Qdrant Cloud cluster in `us-east4`. A static
+export of the frontend is on Firebase Hosting.
 
-Four manuals are loaded and indexed, and `POST /chat` returns cited answers.
-`/health` returns `{"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}`.
+The service allows unauthenticated calls at the network layer. `backend/auth.py`
+gates every route except `/health` with a Firebase ID token from an allowed
+email. `/health` returns `{"status":"ok","checks":{"storage":"ok","qdrant":"ok"}}`.
 
-The frontend is not deployed. Firebase is not added to the project.
-`frontend/lib/api.ts` can attach a Bearer token through `setAuthToken`, but no
-sign-in flow calls it, so the API is not reachable from a browser yet.
-`DEPLOYMENT.md` holds the full record and the open items.
+`DEPLOYMENT.md` holds the live revision, the URL, and the open items.
 
 ## Where the next change goes
 
-- Eval: the harness in `backend/eval/` runs the 16 questions in
-  `backend/tests/eval_questions.json` through the agent and scores each answer
-  with an LLM judge (DECISIONS E1 to E6). Run it from the repo root with
+`PROGRESS.md` lists what is left. These are the entry points:
+
+- Eval: run the 16 questions in `backend/tests/eval_questions.json` through the
+  agent and score each answer with an LLM judge. From the repo root:
   `EVAL_VEHICLE_ID=<id> uv run --project backend python -m backend.eval.run`.
-  It reports the pass rate, the citation precision, and the fabricated count.
-  The chunk-size and overlap sweep (DECISIONS D10, D11) comes next.
-- Memory: add the `summary` state field, a compaction node, and a checkpointer
-  (MEMORY_DESIGN §4-5).
-- Later graph: the structured `AgentAnswer` and the spec ledger are future work
-  (DECISIONS, Deferred).
-- File locations: the graph is `backend/agent/graph.py`, the tools are
-  `backend/tools.py`, retrieval is `backend/retrieval.py`, the eval is
-  `backend/eval/`, and the routes are `backend/api/main.py`.
+- Graph: `backend/agent/graph.py`. Tools: `backend/tools.py`. Retrieval:
+  `backend/retrieval.py`. Routes: `backend/api/main.py`.
+- Memory: `MEMORY_DESIGN.md`.
 
 ## Git workflow
 
@@ -300,26 +289,3 @@ git-ignored.
 
 The `graphify` skill is not tracked in the repo. Install it in the local agent.
 `AGENTS.md` tells the agent to query the graph before a broad search.
-
-## Deviations from DECISIONS.md (flagged, not silent)
-
-1. Config surface: env vars, not a `.env` file. DECISIONS P1 says "Pydantic
-   `BaseSettings` backed by `.env`". This pass reads env vars only, per the
-   bootstrap scope ("no `.env` file in repo"). The DECISIONS rule keeps
-   secrets in the environment or a secret store, and this matches it.
-2. `models.options` stores slugs, not display names. DECISIONS M2 lists the
-   options as `["DeepSeek Flash", "DeepSeek Pro"]` (display names). The slugs
-   are the source of truth, so config holds the slugs, and a small
-   `_MODEL_LABELS` map (`backend/config.py`) supplies the dropdown labels.
-3. Config keys are flat (`MODEL_*`), not dotted (`models.*`). DECISIONS uses
-   dotted keys like `models.reasoning_effort = "medium"`. The env-only pass
-   maps those to `MODEL_REASONING_EFFORT`, `MODEL_TEMPERATURE`, and
-   `MODEL_MAX_TOKENS`.
-4. The DeepSeek slugs carry a `~` prefix. OpenRouter serves the DeepSeek
-   `-latest` aliases as prerelease, and a slug without the prefix gets a
-   `400 "not a valid model ID"` response. Both
-   `~deepseek/deepseek-flash-latest` and `~deepseek/deepseek-pro-latest` were
-   confirmed live (HTTP 200), and they resolve to `deepseek-v4.1-flash` and
-   `deepseek-v4-pro-0813`. DECISIONS.md records the corrected slugs. OpenRouter
-   reports the supported reasoning efforts of both slugs as
-   `["max", "high", "low", "none"]`, so every tier effort is accepted.

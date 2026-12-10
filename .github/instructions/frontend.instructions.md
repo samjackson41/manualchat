@@ -7,7 +7,7 @@ applyTo: "**/frontend/**"
 # Frontend
 
 - Next.js 14 App Router. Add `"use client"` only to interactive components.
-- TypeScript strict is on. Do not add `any` to silence the compiler.
-- Do not add a dependency without confirming the need with Sam.
+- TypeScript is strict. Do not add `any` to silence the compiler.
+- Ask Sam before you add a dependency.
 - Before you finish, run:
   `cd frontend && npm run typecheck && npm run build`
