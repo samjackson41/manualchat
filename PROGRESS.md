@@ -58,7 +58,8 @@
 
 ## Known problems
 
-None.
+- Chat latency is high. On staging a two-search turn took about 78 seconds, and
+  a single-search turn takes 18 to 30 seconds.
 
 ## Decisions
 

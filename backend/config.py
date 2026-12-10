@@ -32,10 +32,12 @@ env vars case-insensitively, so:
     qdrant_url              <- QDRANT_URL      (empty = local mode)
     retrieval_embed_model   <- RETRIEVAL_EMBED_MODEL
     retrieval_embed_batch_size <- RETRIEVAL_EMBED_BATCH_SIZE
+    retrieval_rerank_batch_size <- RETRIEVAL_RERANK_BATCH_SIZE
     eval_judge_model        <- EVAL_JUDGE_MODEL
     eval_vehicle_id         <- EVAL_VEHICLE_ID   (the eval manual's vehicle)
     eval_min_pass_rate      <- EVAL_MIN_PASS_RATE
     eval_citation_precision_min <- EVAL_CITATION_PRECISION_MIN
+    viewer_signed_url_seconds <- VIEWER_SIGNED_URL_SECONDS
 """
 
 from functools import lru_cache
@@ -212,6 +214,18 @@ class Settings(BaseSettings):
     # A manual and its pages never change after upload (DECISIONS U1), so the
     # viewer may cache the served bytes for this long, in seconds.
     viewer_cache_max_age_seconds: int = 31536000
+    # Signed links let the browser read an oversize PDF directly from GCS.
+    viewer_signed_url_seconds: int = 900
+
+    # --- Chat concurrency guard (memory safety) ---
+    # A chat run holds the models, the retrieved passages, and the reply in
+    # memory; measured peaks sit near 700 MiB on the 1 GiB instance. Cloud Run's
+    # concurrency cap counts requests, not memory, so without a gate a second
+    # simultaneous chat can push the instance into OOM and kill *both* streams.
+    # Requests over the cap wait for a free slot, then fail as "busy" instead of
+    # holding the connection open until Cloud Run's request timeout.
+    chat_max_concurrency: int = 1
+    chat_queue_wait_seconds: int = 30
 
     # --- Ingestion pipeline (DECISIONS D1-D3, D12; IMPLEMENTATION Task 1) ---
     # OCR is off for MVP because every manual is born-digital (DECISIONS S2).
@@ -259,6 +273,10 @@ class Settings(BaseSettings):
     # 128 measured ~1.4x the throughput of 64 at flat memory (DECISIONS R10).
     retrieval_embed_batch_size: int = 128
     retrieval_rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # R7
+    # Pairs scored per rerank call. The cross-encoder pads every pair to the
+    # longest input in its batch; the default 32 adds ~400 MiB and overruns a
+    # 1 GiB Cloud Run instance. 8 gives identical ordering at ~1/8 the peak.
+    retrieval_rerank_batch_size: int = 8
     retrieval_candidate_k: int = 50  # R8, first-pass candidates for the reranker
     retrieval_top_n: int = 5  # R9, chunks returned to the agent
 

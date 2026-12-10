@@ -13,16 +13,19 @@ on the ``gcs`` backend, which never runs ingest.
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Protocol
+from typing import Iterator, Protocol
 
 from pydantic import ValidationError
 
 from backend.config import get_settings
 from backend.schemas import Manual, Vehicle
+
+logger = logging.getLogger(__name__)
 
 
 class StorageBackend(Protocol):
@@ -227,6 +230,45 @@ def read_staged_bytes(object_name: str) -> bytes:
     return _gcs().bucket(get_settings().gcs_bucket).blob(object_name).download_as_bytes()
 
 
+def source_pdf_url(manual_id: str) -> str | None:
+    """A short-lived direct-GCS URL for a manual's `source.pdf`, or None."""
+    return signed_read_url(_manual_key(manual_id, "source.pdf"))
+
+
+def signed_read_url(object_name: str) -> str | None:
+    """Sign through IAM so Cloud Run needs no service-account private key."""
+    settings = get_settings()
+    if settings.storage_backend != "gcs" or not settings.gcs_bucket:
+        return None
+    try:
+        from google.auth import default
+        from google.auth.compute_engine import _metadata as metadata
+        from google.auth.transport.requests import Request
+
+        client = _gcs()
+        request = Request()
+        # Use the metadata server for the attached identity. The storage
+        # client's internal credentials are not a stable public interface.
+        credentials, _ = default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+            request=request,
+        )
+        credentials.refresh(request)
+        # google-auth's metadata credentials use the placeholder "default" even
+        # when Cloud Run has a custom identity. IAM needs the actual email.
+        email = metadata.get(request, "instance/service-accounts/default/email")
+        return client.bucket(settings.gcs_bucket).blob(object_name).generate_signed_url(
+            version="v4",
+            expiration=settings.viewer_signed_url_seconds,
+            method="GET",
+            service_account_email=email,
+            access_token=credentials.token,
+        )
+    except Exception as exc:  # The API turns an unavailable signer into a readable 413.
+        logger.warning("Could not sign manual download URL: %s", exc)
+        return None
+
+
 def delete_staged(object_name: str) -> None:
     _gcs().bucket(get_settings().gcs_bucket).blob(object_name).delete()
 
@@ -258,6 +300,50 @@ def manual_file_stat(manual_id: str, name: str) -> tuple[int, int]:
     return _backend().stat(_manual_key(manual_id, name))
 
 
+def iter_manual_bytes(
+    manual_id: str, name: str, chunk_size: int = 4 * 1024 * 1024
+) -> Iterator[bytes]:
+    """Yield a stored manual file in chunks so a large PDF never sits whole in memory.
+
+    A 63 MiB ``source.pdf`` read with ``read_bytes`` lands on the heap beside the
+    warm models and can exhaust a small instance. These readers pull one chunk
+    at a time instead; the GCS reader range-fetches with its own retrying client.
+    """
+    settings = get_settings()
+    if settings.storage_backend == "gcs":
+        if not settings.gcs_bucket:
+            raise RuntimeError("GCS_BUCKET must be set when STORAGE_BACKEND=gcs")
+        yield from _gcs_stream_chunks(
+            settings.gcs_bucket, _manual_key(manual_id, name), chunk_size
+        )
+    else:
+        path = manuals_root() / manual_id / name
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+
+
+def _gcs_stream_chunks(bucket: str, key: str, chunk_size: int) -> Iterator[bytes]:
+    from google.api_core.exceptions import NotFound
+
+    blob = _gcs().bucket(bucket).blob(key)
+    # `exists()` leaves `blob.size` as None, which would make the range loop
+    # below yield nothing while the response still promised a Content-Length.
+    try:
+        blob.reload()
+    except NotFound:
+        raise FileNotFoundError(key) from None
+    total = blob.size or 0
+    offset = 0
+    while offset < total:
+        end = min(offset + chunk_size, total) - 1
+        yield blob.download_as_bytes(start=offset, end=end)
+        offset = end + 1
+
+
 def page_text_name(page_number: int) -> str:
     return f"page_text/page_{page_number:04d}.txt"
 
@@ -283,6 +369,7 @@ def store_manual(
         source_filename=source_filename,
         content_hash=content_hash,
         status="processing",
+        source_bytes=len(source_pdf),
     )
     _write_manual(manual)
     return manual

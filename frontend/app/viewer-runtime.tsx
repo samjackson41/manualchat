@@ -82,6 +82,8 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
+    setManuals([]);
+    setManualId(null);
     setLoading(true);
     listManuals()
       .then((all) => {

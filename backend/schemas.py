@@ -78,6 +78,8 @@ class Manual(BaseModel):
     enabled: bool = True
     page_count: int = 0
     chunk_count: int = 0
+    # Size of the stored PDF, including for records stored before this field.
+    source_bytes: int = 0
     progress: IngestProgress = Field(default_factory=IngestProgress)
     created_at: datetime = Field(default_factory=_utcnow)
 
