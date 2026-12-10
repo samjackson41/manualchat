@@ -137,57 +137,63 @@ def check_data(base: str, token: str) -> tuple[str, list[dict]]:
     return best.get("vehicle_id", ""), ready
 
 
-# Cloud Run drops a response body over 32 MiB; the API hands one back as a
-# signed URL at 30 MiB. A manual over the cap must answer with JSON, and one
-# under it must stream the bytes, or the viewer breaks either way.
-_MAX_RESPONSE_BYTES = 30 * 1024 * 1024
-
-
 def check_viewer(base: str, token: str, ready: list[dict]) -> str:
-    """Prove the viewer's PDF path: signed URL above the cap, bytes below it."""
-    if not any(m.get("source_bytes") for m in ready):
-        raise SmokeError(
-            "/manuals carries no source_bytes, so the viewer size gate cannot be "
-            "checked; the deployment predates the large-PDF change"
-        )
-    small = [m for m in ready if 0 < m.get("source_bytes", 0) <= _MAX_RESPONSE_BYTES]
-    large = [m for m in ready if m.get("source_bytes", 0) > _MAX_RESPONSE_BYTES]
-    if not small:
-        raise SmokeError("no manual under the 30 MiB cap to test the streamed PDF path")
+    """Prove the viewer's PDF path: bytes below the cap, a signed URL above it.
 
-    manual_id = small[0]["manual_id"]
-    status, headers, body = _request_raw("GET", f"{base}/manuals/{manual_id}/pdf", token=token)
-    ctype = headers.get("Content-Type") or headers.get("content-type") or ""
-    if status != 200 or "application/pdf" not in ctype:
-        raise SmokeError(f"/manuals/{manual_id}/pdf returned {status} {ctype!r}: {body[:200]!r}")
-    if not body.startswith(b"%PDF"):
-        raise SmokeError(f"/manuals/{manual_id}/pdf is not a PDF: {body[:8]!r}")
-    if len(body) != small[0].get("source_bytes"):
-        raise SmokeError(
-            f"/manuals/{manual_id}/pdf is {len(body)} bytes, "
-            f"source_bytes says {small[0].get('source_bytes')}"
-        )
-    streamed = len(body)
+    The listing's ``source_bytes`` is not authoritative. Records stored before
+    the field existed report 0, and the API deliberately does not stat every
+    PDF to fill it in, because that cost a storage round trip on every read.
+    So classify each manual by what its own ``/pdf`` response does.
+    """
+    if not ready:
+        raise SmokeError("no ready manuals to open in the viewer")
 
-    if not large:
-        return f"{small[0]['display_name']} streams {streamed} bytes; no manual over the cap here"
-
-    big = large[0]
-    status, headers, body = _request_raw("GET", f"{base}/manuals/{big['manual_id']}/pdf", token=token)
-    ctype = headers.get("Content-Type") or headers.get("content-type") or ""
-    if status != 200 or "application/json" not in ctype:
-        raise SmokeError(
-            f"large manual /pdf returned {status} {ctype!r}, expected a signed URL: {body[:200]!r}"
+    streamed = 0
+    skipped = []
+    detail = []
+    for manual in ready:
+        manual_id = manual["manual_id"]
+        status, headers, body = _request_raw(
+            "GET", f"{base}/manuals/{manual_id}/pdf", token=token
         )
-    payload = _parse(body)
-    if not isinstance(payload, dict) or not payload.get("url"):
-        raise SmokeError(f"large manual /pdf JSON has no url: {payload!r}")
-    if payload.get("size") != big["source_bytes"]:
-        raise SmokeError(f"large manual /pdf size {payload.get('size')} != source_bytes {big['source_bytes']}")
-    return (
-        f"{small[0]['display_name']} streams {streamed} bytes; "
-        f"{big['display_name']} → signed URL ({payload.get('size')} bytes)"
-    )
+        ctype = headers.get("Content-Type") or headers.get("content-type") or ""
+        if status == 413:
+            # The pre-change behaviour for a manual over Cloud Run's 32 MiB cap.
+            skipped.append(manual_id)
+            continue
+        if status != 200:
+            raise SmokeError(
+                f"/manuals/{manual_id}/pdf returned {status} {ctype!r}: {body[:200]!r}"
+            )
+        if "application/pdf" in ctype:
+            if not body.startswith(b"%PDF"):
+                raise SmokeError(
+                    f"/manuals/{manual_id}/pdf is not a PDF: {body[:8]!r}"
+                )
+            streamed += 1
+            detail.append(f"{manual['display_name']} streams {len(body)} bytes")
+        elif "application/json" in ctype:
+            payload = _parse(body)
+            if not isinstance(payload, dict) or not payload.get("url"):
+                raise SmokeError(
+                    f"/manuals/{manual_id}/pdf JSON has no url: {payload!r}"
+                )
+            detail.append(
+                f"{manual['display_name']} → signed URL ({payload.get('size')} bytes)"
+            )
+        else:
+            raise SmokeError(
+                f"/manuals/{manual_id}/pdf returned 200 with {ctype!r}"
+            )
+
+    if skipped:
+        raise SmokeError(
+            f"{len(skipped)} manual(s) over the 32 MiB cap answered 413; the "
+            "deployment predates the signed-URL viewer"
+        )
+    if not streamed:
+        raise SmokeError("no manual streamed PDF bytes; the viewer path is broken")
+    return "; ".join(detail)
 
 
 def chat(base: str, token: str, query: str, model: str, vehicle_id: str,
