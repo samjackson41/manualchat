@@ -9,6 +9,8 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
+import threading
 import time
 import uuid
 import zipfile
@@ -62,6 +64,12 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="ManualChat API", version=APP_VERSION, lifespan=lifespan)
+
+logger = logging.getLogger(__name__)
+
+# Caps chat runs in flight per instance. `/chat/stream` runs the graph in a
+# worker thread, so this is a thread gate, not an asyncio primitive.
+_chat_slots = threading.BoundedSemaphore(get_settings().chat_max_concurrency)
 
 # Where a client stages an oversized import zip before naming it in
 # POST /manuals/import. Kept out of the `manuals/` namespace on purpose.
@@ -496,6 +504,12 @@ def get_manual(manual_id: str) -> Manual:
     return manual
 
 
+def _etag_from_stat(manual_id: str, size: int, mtime_ns: int, seed_suffix: str = "") -> str:
+    """A strong ETag from a manual's already-fetched stat and an optional range."""
+    seed = f"{manual_id}:{seed_suffix}:{size}:{mtime_ns}"
+    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+
+
 def _slice_etag(manual_id: str, start: int, end: int) -> str:
     """A strong ETag for one slice, from the stored PDF and the range.
 
@@ -505,15 +519,12 @@ def _slice_etag(manual_id: str, start: int, end: int) -> str:
     (DECISIONS U1, V5).
     """
     size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
-    seed = f"{manual_id}:{start}-{end}:{size}:{mtime_ns}"
-    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+    return _etag_from_stat(manual_id, size, mtime_ns, f"{start}-{end}")
 
 
-def _pdf_etag(manual_id: str) -> str:
-    """A strong ETag for the whole stored PDF."""
-    size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
-    seed = f"{manual_id}:{size}:{mtime_ns}"
-    return '"' + hashlib.sha256(seed.encode()).hexdigest()[:32] + '"'
+# Cloud Run terminates a response whose body exceeds 32 MiB. A manual over this
+# size cannot come back through the API, so it is handed out as a signed URL.
+_MAX_RESPONSE_BYTES = 30 * 1024 * 1024
 
 
 def _viewer_cache_headers(etag: str | None = None) -> dict[str, str]:
@@ -566,18 +577,48 @@ def get_manual_pdf(manual_id: str, request: Request) -> Response:
 
     The viewer shows the full manual on demand, so the reader can read it in
     the app. The bytes are the uploaded ``source.pdf``.
-    """
-    if storage.get_manual(manual_id) is None:
-        raise HTTPException(status_code=404, detail="manual not found")
-    if not storage.manual_file_exists(manual_id, "source.pdf"):
-        raise HTTPException(status_code=404, detail="source.pdf is missing")
 
-    etag = _pdf_etag(manual_id)
+    Cloud Run drops a response body over 32 MiB, which used to surface as a
+    blank 500 on the biggest manual. Above that limit the client gets a
+    short-lived GCS URL instead and downloads from storage directly.
+    """
+    manual = storage.get_manual(manual_id)
+    if manual is None:
+        raise HTTPException(status_code=404, detail="manual not found")
+
+    # One metadata read drives the existence check, the ETag, the size gate,
+    # and the signed-URL decision. On the GCS backend each of these was a
+    # separate round trip in the original code.
+    try:
+        size, mtime_ns = storage.manual_file_stat(manual_id, "source.pdf")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="source.pdf is missing") from None
+
+    etag = _etag_from_stat(manual_id, size, mtime_ns)
     headers = _viewer_cache_headers(etag)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
-    return Response(
-        content=storage.read_manual_bytes(manual_id, "source.pdf"),
+    if size > _MAX_RESPONSE_BYTES:
+        url = storage.source_pdf_url(manual_id)
+        if url is not None:
+            return JSONResponse(
+                {
+                    "url": url,
+                    "size": size,
+                    "expires_in": get_settings().viewer_signed_url_seconds,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "This manual is too large to open in the viewer; "
+                "read it page by page instead."
+            ),
+        )
+    headers["Content-Length"] = str(size)
+    return StreamingResponse(
+        storage.iter_manual_bytes(manual_id, "source.pdf"),
         media_type="application/pdf",
         headers=headers,
     )
@@ -697,17 +738,44 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     def event_stream():
         parts: list[str] = []
+        settings = get_settings()
         try:
-            for chunk in graph.stream(initial_state, stream_mode="custom"):
-                if not isinstance(chunk, dict):
-                    continue
-                if chunk.get("type") == "token":
-                    parts.append(chunk["content"])
-                yield f"data: {json.dumps(chunk)}\n\n"
+            # Held for the whole run, so a queued chat cannot overlap another
+            # one's peak and OOM the instance (see `chat_max_concurrency`).
+            acquired = _chat_slots.acquire(timeout=settings.chat_queue_wait_seconds)
+            if not acquired:
+                busy = {
+                    "type": "error",
+                    "message": "The assistant is busy. Please try again in a moment.",
+                }
+                yield f"data: {json.dumps(busy)}\n\n"
+                return
+            try:
+                for chunk in graph.stream(initial_state, stream_mode="custom"):
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("type") == "token":
+                        parts.append(chunk["content"])
+                    yield f"data: {json.dumps(chunk)}\n\n"
+            finally:
+                _chat_slots.release()
             done = {"type": "done", "content": "".join(parts), "model": model}
             yield f"data: {json.dumps(done)}\n\n"
         except LLMError as exc:
             err = {"type": "error", "message": str(exc)}
             yield f"data: {json.dumps(err)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - a stream must end with a reason
+            # Without this the response just stops after the last tool event and
+            # the browser hangs on an answer that never arrives. Log the
+            # traceback; hand the client a message it can show.
+            logger.exception("chat stream failed")
+            err = {"type": "error", "message": f"chat failed: {exc}"}
+            yield f"data: {json.dumps(err)}\n\n"
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        # Present even when `event_stream` yields bytes straight away, so the
+        # browser does not treat the idle queue time as a dead connection.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

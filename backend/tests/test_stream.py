@@ -225,3 +225,25 @@ def test_chat_stream_without_api_key_emits_error(monkeypatch):
     events = _events(resp)
     assert events[-1]["type"] == "error"
     assert "OPENROUTER_API_KEY" in events[-1]["message"]
+
+def test_chat_stream_unexpected_failure_ends_with_error(monkeypatch):
+    """A non-LLM crash must still close the stream with a reason.
+
+    The stream used to end right after the last tool event, so the browser sat
+    waiting for an answer that would never arrive.
+    """
+    monkeypatch.setattr(llm, "chat", _supervisor_chat())
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("retrieval exploded")
+        yield  # pragma: no cover - makes this a generator
+
+    monkeypatch.setattr(llm, "stream_chat", boom)
+    client = TestClient(app)
+
+    resp = client.post("/chat/stream", json={"query": "hi"})
+    assert resp.status_code == 200
+    events = _events(resp)
+    assert events[-1]["type"] == "error"
+    assert "retrieval exploded" in events[-1]["message"]
+    assert not any(e["type"] == "done" for e in events)

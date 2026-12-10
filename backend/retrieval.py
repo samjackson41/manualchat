@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import uuid
 from functools import lru_cache
@@ -190,10 +191,53 @@ def build_chunks(
 # --- Embedding and reranking (DECISIONS R6-R8) ----------------------------
 
 
+def _read_cpu_max() -> str:
+    """Raw contents of the cgroup v2 CPU quota file, or ``""`` when absent."""
+    try:
+        return Path("/sys/fs/cgroup/cpu.max").read_text()
+    except OSError:
+        return ""
+
+
+def _cpu_quota_threads() -> int:
+    """Inference thread count from the cgroup CPU quota, clamped to ``[1, 4]``.
+
+    cgroup v2 exposes ``cpu.max`` as ``"<quota> <period>"`` (or ``"max <period>"``
+    for unlimited); the value is ``ceil(quota / period)`` cores. Without that
+    file, fall back to the CPUs this process may run on.
+    """
+    raw = _read_cpu_max().split()
+    if len(raw) == 2 and raw[0] != "max":
+        try:
+            quota = max(1, -(-int(raw[0]) // int(raw[1])))
+        except (ValueError, ZeroDivisionError):
+            quota = 1
+    else:
+        quota = len(os.sched_getaffinity(0))
+    return min(max(quota, 1), 4)
+
+
+def pin_inference_threads() -> None:
+    """Pin torch to the container CPU quota instead of the host core count.
+
+    ``torch.get_num_threads()`` sizes its pool from the host cores, so a
+    1-vCPU Cloud Run instance still starts several threads that contend for one
+    core. Called from the lazy model loaders so importing this module stays free.
+    """
+    import torch
+
+    torch.set_num_threads(_cpu_quota_threads())
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        pass  # the interop pool already started; leave it at its default
+
+
 @lru_cache(maxsize=None)
 def _sentence_transformer(model_name: str):
     from sentence_transformers import SentenceTransformer
 
+    pin_inference_threads()
     return SentenceTransformer(model_name)
 
 
@@ -202,6 +246,7 @@ def _cross_encoder(model_name: str):
     from sentence_transformers import CrossEncoder
     import torch
 
+    pin_inference_threads()
     # ms-marco outputs raw logits; sigmoid maps them to 0-1 relevance, so a
     # score above 0.7 means "very likely relevant" (DECISIONS R7, Task 3 done-when).
     return CrossEncoder(model_name, activation_fn=torch.nn.Sigmoid())
@@ -220,7 +265,10 @@ def rerank_chunks(
     if not chunks:
         return []
     model = _cross_encoder(get_settings().retrieval_rerank_model)
-    scores = model.predict([(query, c.text) for c in chunks])
+    scores = model.predict(
+        [(query, c.text) for c in chunks],
+        batch_size=get_settings().retrieval_rerank_batch_size,
+    )
     ranked = sorted(
         (c.model_copy(update={"score": float(score)}) for c, score in zip(chunks, scores)),
         key=lambda c: c.score,

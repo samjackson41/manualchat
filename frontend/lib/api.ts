@@ -52,6 +52,7 @@ export type Manual = {
   status: "processing" | "ready" | "error";
   page_count: number;
   chunk_count: number;
+  source_bytes: number;
   enabled: boolean;
   progress: IngestProgress;
   created_at: string;
@@ -107,10 +108,25 @@ async function errorDetail(res: Response): Promise<string> {
 // sends it as a Bearer header. No API key ever appears in the bundle; cookies
 // are deliberately unused so the backend CORS reply needs no credentials flag.
 let authToken: string | null = null;
+let tokenRefresher: (() => Promise<string | null>) | null = null;
 let authErrorHandler: ((status: number) => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
+}
+
+/**
+ * Registers a way to mint a fresh ID token on demand.
+ *
+ * `onIdTokenChanged` only fires on refresh boundaries, so the token held here
+ * can go stale while a tab sits open — every call then 401s and the UI shows an
+ * empty manuals list rather than an error. Asking Firebase per request keeps
+ * the token live (the SDK returns a cached token until it is near expiry).
+ */
+export function setTokenRefresher(
+  refresher: (() => Promise<string | null>) | null,
+): void {
+  tokenRefresher = refresher;
 }
 
 export function setAuthErrorHandler(
@@ -124,6 +140,10 @@ export async function authFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
+  if (tokenRefresher) {
+    const fresh = await tokenRefresher().catch(() => null);
+    if (fresh) authToken = fresh;
+  }
   const headers = new Headers(init.headers);
   if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
   const res = await fetch(input, { ...init, headers });

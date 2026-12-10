@@ -209,9 +209,10 @@ jobs:
           IMAGE: ${{ needs.build-backend.outputs.image }}
           # Two non-interactive accounts. manualchat-test@... is the
           # admin-created Firebase user for signed-in browser tests;
-          # manualchat-smoke@example.com is the one the on-demand e2e smoke test
-          # signs in as (smoke.yml). Neither has an IAM role, so both reach the
-          # app layer only, and each password lives only in a repo secret.
+          # manualchat-smoke@example.com is the one the on-demand e2e smoke
+          # test signs in as (smoke.yml). Neither has an IAM role, so both
+          # reach the app layer only, and each password lives only in a repo
+          # secret.
           ALLOWED: sfjax4102@gmail.com,sfjaxspam@gmail.com,manualchat-test@manualchat-516620.iam.gserviceaccount.com,manualchat-smoke@example.com
         run: |
           set -euo pipefail
@@ -246,6 +247,8 @@ jobs:
             --no-traffic \
             --tag staging \
             --allow-unauthenticated \
+            --memory 2Gi \
+            --concurrency 8 \
             --labels "git-commit=${GITHUB_SHA}" \
             --set-env-vars "^|^STORAGE_BACKEND=gcs|GCS_BUCKET=manualchat-data|GOOGLE_CLOUD_PROJECT=${PROJECT}|AUTH_ENABLED=true|FIREBASE_PROJECT_ID=${PROJECT}|AUTH_ALLOWED_EMAILS=${ALLOWED}|CORS_ORIGINS=${CORS}" \
             --update-secrets "OPENROUTER_API_KEY=openrouter-api-key:latest,QDRANT_API_KEY=qdrant-api-key:latest,QDRANT_URL=qdrant-url:latest" \

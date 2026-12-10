@@ -304,12 +304,61 @@ def test_search_skips_only_disabled_manuals():
     assert {c.manual_id for c in result} == {keep_id}
 
 
+# --- Rerank memory bounds ------------------------------------------------
+
+
+def test_rerank_chunks_scores_in_configured_batches(monkeypatch):
+    """The cross-encoder gets the configured batch size, not the whole candidate list."""
+
+    class _Model:
+        def __init__(self):
+            self.calls: list[int] = []
+
+        def predict(self, pairs, batch_size=None):
+            self.calls.append(batch_size)
+            assert len(pairs) == 6
+            return [float(i) for i in range(len(pairs))]
+
+    model = _Model()
+    monkeypatch.setattr(retrieval, "_cross_encoder", lambda _name: model)
+    monkeypatch.setenv("RETRIEVAL_RERANK_BATCH_SIZE", "3")
+    get_settings.cache_clear()
+
+    chunks = [
+        retrieval.ChunkPayload(
+            manual_id="m", vehicle_id="v", page_number=i,
+            text=f"text {i}", score=0.0,
+        )
+        for i in range(6)
+    ]
+    retrieval.rerank_chunks("q", chunks, top_n=5)
+
+    assert model.calls == [3]
+
+
+def test_cpu_quota_threads_reads_cgroup_quota(monkeypatch):
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "100000 100000")
+    assert retrieval._cpu_quota_threads() == 1
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "200000 100000")
+    assert retrieval._cpu_quota_threads() == 2
+
+
+def test_cpu_quota_threads_falls_back_and_clamps(monkeypatch):
+    # "max" means unlimited; fall back to the affinity CPU count.
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "max 100000")
+    assert retrieval._cpu_quota_threads() >= 1
+    # A huge quota clamps to 4 so a many-core host cannot spin up a wide pool.
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "999999 1000")
+    assert retrieval._cpu_quota_threads() == 4
+    monkeypatch.setattr(retrieval, "_read_cpu_max", lambda: "")
+    assert 1 <= retrieval._cpu_quota_threads() <= 4
+
+
 # --- Heavy end-to-end (real models; excluded from the default run) --------
 
 
 @pytest.mark.heavy
 def test_real_retrieval_ranks_relevant_chunk_first(tmp_path, monkeypatch):
-    """Download real bi-encoder/cross-encoder models and verify retrieval order."""
     monkeypatch.setenv("QDRANT_PATH", str(tmp_path / "qdrant"))
     get_settings.cache_clear()
     retrieval._client_for.cache_clear()

@@ -86,8 +86,17 @@ if (/\bfetch\(/.test(apiWithoutAuthFetch.replace(/\bauthFetch\(/g, ""))) {
   failures.push("api: a bare fetch() exists outside authFetch");
 }
 const cacheWithoutAuthFetch = cacheSrc.replace(/\bauthFetch\(/g, "");
-if (/\bfetch\(/.test(cacheWithoutAuthFetch)) {
-  failures.push("pdf-cache: a bare fetch() exists outside authFetch");
+// Signed GCS URLs authorize themselves. Keep this the only unauthenticated
+// exception, and never attach the Firebase token to a storage origin.
+const signedFetchDef = cacheSrc.indexOf("function fetchSignedUrl");
+const afterSignedFetch = cacheSrc.slice(signedFetchDef);
+const signedFetchEnd = afterSignedFetch.indexOf("\n}");
+const signedFetchBody = afterSignedFetch.slice(0, signedFetchEnd);
+if (!/return fetch\(url\)/.test(signedFetchBody)) {
+  failures.push("pdf-cache: fetchSignedUrl must contain the signed-URL fetch");
+}
+if (/\bfetch\(/.test(cacheWithoutAuthFetch.replace(signedFetchBody, ""))) {
+  failures.push("pdf-cache: a bare fetch() exists outside the two fetch wrappers");
 }
 
 if (failures.length > 0) {

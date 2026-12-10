@@ -130,6 +130,15 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
               .join("\n")
           : "";
 
+        if (!vehicleRef.current) {
+          yield {
+            content: [
+              { type: "text", text: "Choose a vehicle before sending a message." },
+            ],
+          };
+          return;
+        }
+
         const toolCalls: ToolCallMessagePart[] = [];
         const toolIndexById = new Map<string, number>();
         let answer = "";
